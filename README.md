@@ -1,6 +1,24 @@
-# Journalink
+<div align="center">
+  <img src="apps/web/public/icon-192.png" alt="Journalink Icon" width="96" height="96" />
+  <h1>Journalink</h1>
+  <p>
+    Aplikasi <strong>jurnal harian dan pengingat berbasis kalender</strong> yang ringan, tenang, dan tetap bisa digunakan <strong>tanpa internet</strong> di Web maupun Android.
+  </p>
 
-Aplikasi **jurnal harian dan pengingat berbasis kalender** yang ringan, tenang, dan tetap bisa digunakan **tanpa internet** di Web maupun Android.
+  <p>
+    <a href="https://github.com/machfudn/journalink/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/machfudn/journalink/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white" alt="CI Status" /></a>
+    <a href="https://github.com/machfudn/journalink/actions/workflows/deploy.yml"><img src="https://img.shields.io/github/actions/workflow/status/machfudn/journalink/deploy.yml?branch=main&style=flat-square&label=Deploy&logo=cloudflare&logoColor=white" alt="Deploy Web & API Status" /></a>
+    <a href="https://github.com/machfudn/journalink/actions/workflows/release-android.yml"><img src="https://img.shields.io/github/actions/workflow/status/machfudn/journalink/release-android.yml?style=flat-square&label=Release%20Android&logo=android&logoColor=white" alt="Release Android Status" /></a>
+  </p>
+
+  <p>
+    <a href="https://github.com/machfudn/journalink/releases/latest"><img src="https://img.shields.io/github/v/release/machfudn/journalink?style=flat-square&label=Release&color=8b6f4e" alt="Latest Release" /></a>
+    <a href="https://github.com/machfudn/journalink/commits/main"><img src="https://img.shields.io/github/last-commit/machfudn/journalink?style=flat-square&label=Last%20Commit&color=555555" alt="Last Commit" /></a>
+    <img src="https://img.shields.io/badge/Platform-Web%20%7C%20Android-2ea44f?style=flat-square" alt="Platform Web and Android" />
+    <a href="https://journalink-web.pages.dev"><img src="https://img.shields.io/badge/Live%20Web-journalink--web.pages.dev-F38020?style=flat-square&logo=cloudflarepages&logoColor=white" alt="Live Web App" /></a>
+    <a href="https://github.com/machfudn/journalink/releases/latest"><img src="https://img.shields.io/badge/Download-Android%20APK-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Download Android APK" /></a>
+  </p>
+</div>
 
 Catat aktivitas, perasaan, dan rencana penting per tanggal seperti membuka buku catatan fisik — lalu sinkronkan secara otomatis saat kamu kembali online tanpa takut tulisan saling menimpa atau hilang.
 
@@ -87,3 +105,20 @@ Ya. Pengingat Android dijadwalkan langsung oleh sistem perangkat sebagai notifik
 
 **Bisakah saya memakai Journalink tanpa membuat akun?**
 Bisa. Semua fitur menulis jurnal, mengatur mood/tag, dan pengingat tetap berjalan secara lokal di perangkat. Akun hanya diperlukan jika kamu ingin menyinkronkan data antara Web dan Android.
+
+---
+
+## Tech Stack
+
+<p>
+  <img src="https://img.shields.io/badge/Svelte_5-FF3E00?style=for-the-badge&logo=svelte&logoColor=white" alt="Svelte 5" />
+  <img src="https://img.shields.io/badge/Tailwind_CSS_4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS 4" />
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white" alt="Vite" />
+  <img src="https://img.shields.io/badge/Hono-E36002?style=for-the-badge&logo=hono&logoColor=white" alt="Hono" />
+  <img src="https://img.shields.io/badge/Cloudflare_Workers-F38020?style=for-the-badge&logo=cloudflareworkers&logoColor=white" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/Cloudflare_D1-F38020?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Cloudflare D1" />
+  <img src="https://img.shields.io/badge/Capacitor-119EFF?style=for-the-badge&logo=capacitor&logoColor=white" alt="Capacitor" />
+  <img src="https://img.shields.io/badge/Zod-3E67B1?style=for-the-badge&logo=zod&logoColor=white" alt="Zod" />
+  <img src="https://img.shields.io/badge/Vitest-6E9F18?style=for-the-badge&logo=vitest&logoColor=white" alt="Vitest" />
+</p>
