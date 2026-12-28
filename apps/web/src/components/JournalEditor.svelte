@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { JournalEntry, Mood } from '@journalink/shared';
-  import { Save, Trash2, Tag } from 'lucide-svelte';
+  import { Check, Loader2, Save, Trash2, Tag, X } from 'lucide-svelte';
 
   interface Props {
     localDate: string;
@@ -25,17 +25,32 @@
   let mood = $state<Mood | null>(null);
   let tagInput = $state('');
   let saving = $state(false);
+  let deleting = $state(false);
+  let confirmingDelete = $state(false);
   let savedNotice = $state(false);
 
   $effect(() => {
     // Re-sync editor state whenever date or loaded entry changes
     localDate;
+    entry?.id;
     title = entry?.title ?? '';
     body = entry?.body ?? '';
     mood = entry?.mood ?? null;
     tagInput = (entry?.tags ?? []).join(', ');
     savedNotice = false;
+    confirmingDelete = false;
   });
+
+  async function handleDelete() {
+    if (!entry || deleting) return;
+    deleting = true;
+    try {
+      await onDelete(entry);
+      confirmingDelete = false;
+    } finally {
+      deleting = false;
+    }
+  }
 
   async function handleSave() {
     if (!title.trim() && !body.trim() && !mood && !tagInput.trim()) return;
@@ -73,16 +88,50 @@
     </div>
 
     {#if entry}
-      <button
-        type="button"
-        onclick={() => onDelete(entry)}
-        class="focus-ring inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs transition-colors cursor-pointer"
-        style="color: var(--ink-muted);"
-        title="Hapus catatan tanggal ini"
-      >
-        <Trash2 class="h-3.5 w-3.5" />
-        <span>Hapus</span>
-      </button>
+      {#if confirmingDelete}
+        <div class="inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5" style="border-color: var(--accent-terracotta); background: var(--accent-terracotta-soft);">
+          <button
+            type="button"
+            disabled={deleting}
+            onclick={handleDelete}
+            title="Konfirmasi hapus catatan"
+            aria-label="Konfirmasi hapus catatan"
+            class="focus-ring inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+            style="background: var(--accent-terracotta); color: #fff;"
+          >
+            {#if deleting}
+              <Loader2 class="h-3.5 w-3.5 animate-spin" />
+            {:else}
+              <Check class="h-3.5 w-3.5" />
+            {/if}
+            <span>{deleting ? 'Menghapus…' : 'Yakin'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onclick={() => (confirmingDelete = false)}
+            title="Batal hapus"
+            aria-label="Batal hapus"
+            class="focus-ring inline-flex h-7 w-7 items-center justify-center rounded-md text-xs cursor-pointer sm:w-auto sm:px-2"
+            style="color: var(--ink-secondary);"
+          >
+            <X class="h-3.5 w-3.5 sm:hidden" />
+            <span class="hidden sm:inline">Batal</span>
+          </button>
+        </div>
+      {:else}
+        <button
+          type="button"
+          onclick={() => (confirmingDelete = true)}
+          class="focus-ring inline-flex h-8 w-8 items-center justify-center gap-1 rounded-lg text-xs transition-colors cursor-pointer sm:h-auto sm:w-auto sm:px-2 sm:py-1"
+          style="color: var(--ink-muted);"
+          title="Hapus catatan tanggal ini"
+          aria-label="Hapus catatan tanggal ini"
+        >
+          <Trash2 class="h-3.5 w-3.5 shrink-0" />
+          <span class="hidden sm:inline">Hapus</span>
+        </button>
+      {/if}
     {/if}
   </div>
 
@@ -102,7 +151,7 @@
     style="border-color: var(--border-hairline); color: var(--ink-primary);"
   ></textarea>
 
-  <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+  <div class="flex items-center gap-3 sm:justify-between">
     <div class="flex flex-1 items-center gap-2 rounded-xl border px-3 py-2" style="border-color: var(--border-hairline);">
       <Tag class="h-3.5 w-3.5 shrink-0" style="color: var(--ink-muted);" />
       <input
@@ -118,11 +167,19 @@
       type="button"
       disabled={saving}
       onclick={handleSave}
-      class="focus-ring inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition-opacity cursor-pointer disabled:opacity-60"
+      title={saving ? 'Menyimpan…' : savedNotice ? 'Tersimpan!' : 'Simpan Jurnal'}
+      aria-label={saving ? 'Menyimpan…' : savedNotice ? 'Tersimpan!' : 'Simpan Jurnal'}
+      class="focus-ring inline-flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-xl text-sm font-medium transition-opacity cursor-pointer disabled:opacity-60 sm:h-auto sm:w-auto sm:px-4 sm:py-2"
       style="background: var(--ink-primary); color: var(--bg-surface);"
     >
-      <Save class="h-4 w-4" />
-      <span>{saving ? 'Menyimpan…' : savedNotice ? 'Tersimpan!' : 'Simpan Jurnal'}</span>
+      {#if saving}
+        <Loader2 class="h-4 w-4 shrink-0 animate-spin" />
+      {:else if savedNotice}
+        <Check class="h-4 w-4 shrink-0" />
+      {:else}
+        <Save class="h-4 w-4 shrink-0" />
+      {/if}
+      <span class="hidden sm:inline">{saving ? 'Menyimpan…' : savedNotice ? 'Tersimpan!' : 'Simpan Jurnal'}</span>
     </button>
   </div>
 </div>

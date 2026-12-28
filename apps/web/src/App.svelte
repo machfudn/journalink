@@ -8,6 +8,7 @@
     AlertTriangle,
     Bell,
     BookOpen,
+    CalendarCheck,
     Calendar as CalendarIcon,
     ChevronLeft,
     ChevronRight,
@@ -18,7 +19,9 @@
   import {
     MONTH_NAMES_ID,
     addDays,
+    formatDisplayDate,
     formatLongDateId,
+    formatTime,
     parseLocalDate,
     toLocalDateStr,
     todayStr,
@@ -128,9 +131,22 @@
     await refreshCalendarData();
   }
 
+  function showToast(title: string, body: string) {
+    activeToast = { title, body };
+    setTimeout(() => {
+      if (activeToast?.title === title && activeToast?.body === body) activeToast = null;
+    }, 6000);
+  }
+
   async function handleDeleteJournal(entry: JournalEntry) {
-    await syncEngine.deleteJournal(entry);
-    await refreshCalendarData();
+    try {
+      await syncEngine.deleteJournal(entry);
+      await refreshCalendarData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghapus catatan';
+      showToast('Gagal menghapus catatan', msg);
+      throw err;
+    }
   }
 
   async function handleAddReminder(data: { title: string; dueTime: string; notes: string }) {
@@ -162,8 +178,14 @@
   }
 
   async function handleDeleteReminder(reminder: Reminder) {
-    await syncEngine.deleteReminder(reminder);
-    await refreshCalendarData();
+    try {
+      await syncEngine.deleteReminder(reminder);
+      await refreshCalendarData();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghapus pengingat';
+      showToast('Gagal menghapus pengingat', msg);
+      throw err;
+    }
   }
 
   async function handleRestoreConflict(cf: ConflictSnapshot) {
@@ -173,7 +195,7 @@
       title: cf.losingTitle,
       body: cf.losingBody,
       mood: currentJournal?.mood ?? null,
-      tags: currentJournal?.tags ?? [],
+      tags: currentJournal ? Array.from(currentJournal.tags, String) : [],
     });
     await syncEngine.resolveConflict(cf.id);
     await selectDate(cf.localDate);
@@ -254,7 +276,7 @@
         if (!storage) return;
         const upcoming = await storage.getUpcomingActiveReminders();
         checkDueWebReminders(upcoming, (r) => {
-          activeToast = { title: r.title, body: r.notes || `Pengingat pukul ${r.dueTime}` };
+          activeToast = { title: r.title, body: r.notes || `Pengingat pukul ${formatTime(r.dueTime)}` };
           setTimeout(() => {
             if (activeToast?.title === r.title) activeToast = null;
           }, 8000);
@@ -326,11 +348,19 @@
         <button
           type="button"
           onclick={() => (showConflictDrawer = true)}
-          class="focus-ring inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium cursor-pointer"
+          title={`${conflicts.length} konflik tersimpan`}
+          aria-label={`${conflicts.length} konflik tersimpan`}
+          class="focus-ring relative inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border text-xs font-medium cursor-pointer sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
           style="border-color: var(--accent-amber); background: var(--accent-amber-soft); color: var(--accent-amber);"
         >
-          <AlertTriangle class="h-3.5 w-3.5" />
-          <span>{conflicts.length} konflik</span>
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+          <span class="hidden sm:inline">{conflicts.length} konflik</span>
+          <span
+            class="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none sm:hidden"
+            style="background: var(--accent-amber); color: var(--bg-surface);"
+          >
+            {conflicts.length}
+          </span>
         </button>
       {/if}
 
@@ -405,10 +435,13 @@
           <button
             type="button"
             onclick={() => selectDate(today)}
-            class="focus-ring rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer"
+            title="Kembali ke Hari Ini"
+            aria-label="Hari Ini"
+            class="focus-ring inline-flex h-8 w-8 items-center justify-center rounded-full border text-xs font-medium cursor-pointer sm:h-auto sm:w-auto sm:px-2.5 sm:py-1"
             style="border-color: var(--border-hairline); color: var(--ink-secondary);"
           >
-            Hari Ini
+            <CalendarCheck class="h-3.5 w-3.5 sm:hidden" />
+            <span class="hidden sm:inline">Hari Ini</span>
           </button>
           <button
             type="button"
@@ -468,7 +501,7 @@
           </h2>
         </div>
         <span class="tabular-nums text-xs" style="color: var(--ink-muted);">
-          {selectedDate}
+          {formatDisplayDate(selectedDate)}
         </span>
       </div>
 

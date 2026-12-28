@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { DAY_NAMES_SHORT_ID, buildMonthCells } from '../lib/date.js';
+  import { DAY_NAMES_SHORT_ID, buildMonthCells, formatDisplayDate } from '../lib/date.js';
 
   interface DayIndicator {
     hasJournal: boolean;
@@ -34,7 +34,7 @@
       <button
         type="button"
         onclick={() => onSelectDate(cell.dateStr)}
-        aria-label={`Pilih tanggal ${cell.dateStr}`}
+        aria-label={`Pilih tanggal ${formatDisplayDate(cell.dateStr)}`}
         aria-pressed={cell.dateStr === selectedDate}
         class="focus-ring relative flex h-12 sm:h-14 flex-col items-center justify-between rounded-xl border p-1.5 transition-all cursor-pointer"
         style={cell.dateStr === selectedDate

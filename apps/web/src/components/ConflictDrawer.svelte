@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ConflictSnapshot } from '@journalink/shared';
   import { AlertTriangle, RotateCcw, X } from 'lucide-svelte';
+  import { formatDateTime, formatDisplayDate } from '../lib/date.js';
 
   interface Props {
     conflicts: ConflictSnapshot[];
@@ -32,8 +33,8 @@
       {#each conflicts as cf (cf.id)}
         <div class="rounded-xl border p-3.5" style="border-color: var(--border-hairline); background: var(--bg-subtle);">
           <div class="mb-2 flex items-center justify-between text-xs" style="color: var(--ink-muted);">
-            <span class="tabular-nums font-medium">{cf.localDate}</span>
-            <span>Disimpan {new Date(cf.createdAt).toLocaleString('id-ID')}</span>
+            <span class="tabular-nums font-medium">{formatDisplayDate(cf.localDate)}</span>
+            <span>Disimpan {formatDateTime(cf.createdAt)}</span>
           </div>
           {#if cf.losingTitle}
             <p class="font-serif-editorial text-base font-medium" style="color: var(--ink-primary);">{cf.losingTitle}</p>
