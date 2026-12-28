@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { App as CapApp } from '@capacitor/app';
   import { Network } from '@capacitor/network';
   import { Capacitor } from '@capacitor/core';
@@ -48,6 +48,7 @@
   import ReminderList from './components/ReminderList.svelte';
   import ConflictDrawer from './components/ConflictDrawer.svelte';
   import AuthModal from './components/AuthModal.svelte';
+  import ConfirmActionModal from './components/ConfirmActionModal.svelte';
   import { buildActivityIndex, type SearchResultItem } from './lib/search.js';
 
   const today = todayStr();
@@ -91,6 +92,15 @@
   let conflicts = $state<ConflictSnapshot[]>([]);
   let activeToast = $state<{ title: string; body: string } | null>(null);
   let sessionExpiredNotice = $state<string | null>(null);
+  let isLoggingOut = $state(false);
+  let logoutPendingCount = $state<number | null>(null);
+  let pendingAuthMerge = $state<{
+    user: AuthUser;
+    journalCount: number;
+    reminderCount: number;
+    pendingCount: number;
+  } | null>(null);
+  let isProcessingAuthMerge = $state(false);
   let explicitlyLoggedOut = false;
   let isRestoringSession = false;
 
@@ -401,46 +411,157 @@
     await refreshCalendarData();
   }
 
-  async function handleLogin(email: string, password: string) {
-    const res = await loginApi(email, password, syncEngine.getDeviceId());
-    user = res.user;
+  async function resetLocalUiState() {
+    showConflictDrawer = false;
+    showSearchModal = false;
+    showMonthPicker = false;
+    pendingDateSwitch = null;
+    if (highlightReminderTimer) {
+      clearTimeout(highlightReminderTimer);
+      highlightReminderTimer = null;
+    }
+    highlightedReminderId = null;
+
+    currentJournal = null;
+    currentReminders = [];
+    allJournals = [];
+    allReminders = [];
+    monthIndicators = {};
+    conflicts = [];
+    pendingCount = 0;
+    upcomingRemindersCache = [];
+    globalCacheDirty = true;
+    upcomingRemindersDirty = true;
+
+    await tick();
+    journalEditorRef?.discardChanges();
+    await refreshCalendarData();
+  }
+
+  async function completeLoginSync(targetUser: AuthUser, mode: 'merge' | 'discard') {
+    await storage?.setMeta('pendingAuthMerge', '0');
+    if (mode === 'discard') {
+      await syncEngine.clearAllUserData();
+      await resetLocalUiState();
+    }
+    user = targetUser;
     syncEngine.setAuthenticated(true);
     explicitlyLoggedOut = false;
     sessionExpiredNotice = null;
     await storage?.setMeta('loggedOut', '0');
     await syncEngine.syncNow(true);
-    await refreshCalendarData();
+    markGlobalCacheDirty(true);
+    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
+  }
+
+  async function handleAuthenticatedUser(nextUser: AuthUser) {
+    // Persist logged-in intent so a reload/reopen keeps the session and re-prompts if merge is unresolved
+    explicitlyLoggedOut = false;
+    await storage?.setMeta('loggedOut', '0');
+
+    const summary = await syncEngine.getLocalDataSummary();
+    const hasLocalData =
+      summary.journalCount > 0 || summary.reminderCount > 0 || summary.pendingCount > 0;
+
+    if (hasLocalData) {
+      await storage?.setMeta('pendingAuthMerge', '1');
+      pendingAuthMerge = {
+        user: nextUser,
+        journalCount: summary.journalCount,
+        reminderCount: summary.reminderCount,
+        pendingCount: summary.pendingCount,
+      };
+      return;
+    }
+    await completeLoginSync(nextUser, 'merge');
+  }
+
+  async function resolveAuthMerge(mode: 'merge' | 'discard') {
+    const pending = pendingAuthMerge;
+    if (!pending || isProcessingAuthMerge) return;
+    isProcessingAuthMerge = true;
+    try {
+      await completeLoginSync(pending.user, mode);
+      pendingAuthMerge = null;
+      if (mode === 'discard') {
+        showToast('Data lokal dihapus', `Menampilkan data akun ${pending.user.email}.`);
+      } else {
+        showToast('Data digabungkan', `Catatan lokal disinkronkan ke ${pending.user.email}.`);
+      }
+    } finally {
+      isProcessingAuthMerge = false;
+    }
+  }
+
+  async function handleLogin(email: string, password: string) {
+    const res = await loginApi(email, password, syncEngine.getDeviceId());
+    await handleAuthenticatedUser(res.user);
   }
 
   async function handleRegister(email: string, password: string, displayName: string) {
     const res = await registerApi(email, password, displayName, syncEngine.getDeviceId());
-    user = res.user;
-    syncEngine.setAuthenticated(true);
-    explicitlyLoggedOut = false;
-    sessionExpiredNotice = null;
-    await storage?.setMeta('loggedOut', '0');
-    await syncEngine.syncNow(true);
-    await refreshCalendarData();
+    await handleAuthenticatedUser(res.user);
   }
 
-  async function handleLogout() {
+  async function finalizeLogout() {
     explicitlyLoggedOut = true;
     sessionExpiredNotice = null;
+    logoutPendingCount = null;
+    pendingAuthMerge = null;
+    await storage?.setMeta('pendingAuthMerge', '0');
     await storage?.setMeta('loggedOut', '1');
     await logoutApi();
     user = null;
     syncEngine.setAuthenticated(false);
     syncStatus = 'idle';
+    syncError = undefined;
+    await syncEngine.clearAllUserData();
+    await resetLocalUiState();
+    showToast('Berhasil keluar', 'Data akun telah dibersihkan dari perangkat.');
+  }
+
+  async function handleLogout() {
+    if (isLoggingOut) return;
+    isLoggingOut = true;
+    try {
+      await journalEditorRef?.flushSave();
+      if (navigator.onLine && user) {
+        await syncEngine.syncNow(true);
+      }
+      const remaining = (await storage?.countOutbox()) ?? 0;
+      if (remaining > 0) {
+        logoutPendingCount = remaining;
+        return;
+      }
+      await finalizeLogout();
+    } finally {
+      isLoggingOut = false;
+    }
+  }
+
+  async function confirmForceLogout() {
+    if (isLoggingOut) return;
+    isLoggingOut = true;
+    try {
+      await finalizeLogout();
+    } finally {
+      isLoggingOut = false;
+    }
   }
 
   async function restoreSessionIfNeeded() {
-    if (user || explicitlyLoggedOut || isRestoringSession || !navigator.onLine) return;
+    if (user || pendingAuthMerge !== null || explicitlyLoggedOut || isRestoringSession || !navigator.onLine) return;
     isRestoringSession = true;
     try {
       const ok = await tryRefreshSession({ notifyOnFail: false });
       if (ok) {
         const me = await fetchMeApi();
         if (me) {
+          const awaitingMerge = (await storage?.getMeta('pendingAuthMerge')) === '1';
+          if (awaitingMerge) {
+            await handleAuthenticatedUser(me);
+            return;
+          }
           user = me;
           syncEngine.setAuthenticated(true);
           sessionExpiredNotice = null;
@@ -469,7 +590,7 @@
       return;
     }
 
-    if (showSearchModal || showMonthPicker || showAuthModal || showConflictDrawer) return;
+    if (showSearchModal || showMonthPicker || showAuthModal || showConflictDrawer || logoutPendingCount !== null || pendingAuthMerge !== null) return;
 
     const target = e.target as HTMLElement | null;
     const tag = target?.tagName;
@@ -525,14 +646,36 @@
           user = null;
           syncEngine.setAuthenticated(false);
           syncStatus = 'idle';
-          sessionExpiredNotice = message;
+          syncError = undefined;
+          void (async () => {
+            const remaining = (await storage?.countOutbox()) ?? 0;
+            if (remaining === 0) {
+              await syncEngine.clearAllUserData();
+              await resetLocalUiState();
+              sessionExpiredNotice =
+                'Sesi login berakhir. Data akun telah dibersihkan dari perangkat — login ulang untuk menyinkronkan.';
+            } else {
+              await syncEngine.clearSyncedUserDataOnly();
+              markGlobalCacheDirty(true);
+              await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
+              sessionExpiredNotice = `${message} ${remaining} perubahan lokal belum tersinkron tetap disimpan — login ulang untuk mengunggahnya.`;
+            }
+          })();
         },
         onRemoteLogout: () => {
           explicitlyLoggedOut = true;
           sessionExpiredNotice = null;
+          logoutPendingCount = null;
           user = null;
           syncEngine.setAuthenticated(false);
           syncStatus = 'idle';
+          syncError = undefined;
+          void (async () => {
+            await storage?.setMeta('loggedOut', '1');
+            await syncEngine.clearAllUserData();
+            await resetLocalUiState();
+            showToast('Anda telah keluar', 'Sesi ditutup dari tab lain · Data akun dibersihkan.');
+          })();
         },
       });
 
@@ -700,8 +843,9 @@
       {#if user}
         <button
           type="button"
-          onclick={handleLogout}
-          class="focus-ring flex h-8 w-8 items-center justify-center rounded-full border cursor-pointer"
+          onclick={() => void handleLogout()}
+          disabled={isLoggingOut}
+          class="focus-ring flex h-8 w-8 items-center justify-center rounded-full border cursor-pointer disabled:opacity-50"
           style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-muted);"
           title={`Keluar (${user.email})`}
           aria-label="Keluar"
@@ -939,6 +1083,43 @@
     isLoading={isLoadingGlobalData}
     onSelect={(item) => void handleSelectSearchResult(item)}
     onClose={() => (showSearchModal = false)}
+  />
+{/if}
+
+{#if logoutPendingCount !== null}
+  <ConfirmActionModal
+    title="Perubahan belum tersinkron"
+    description={`Ada ${logoutPendingCount} perubahan lokal yang belum terkirim ke server. Jika Anda keluar sekarang, perubahan tersebut akan dihapus dari perangkat ini.`}
+    tone="warning"
+    confirmLabel="Tetap keluar & hapus"
+    confirmVariant="danger"
+    cancelLabel="Batal"
+    cancelVariant="secondary"
+    busy={isLoggingOut}
+    onConfirm={confirmForceLogout}
+    onCancel={() => {
+      logoutPendingCount = null;
+    }}
+    onClose={() => {
+      logoutPendingCount = null;
+    }}
+  />
+{/if}
+
+{#if pendingAuthMerge !== null}
+  <ConfirmActionModal
+    title="Ditemukan data lokal di perangkat"
+    description={pendingAuthMerge.journalCount === 0 && pendingAuthMerge.reminderCount === 0
+      ? `Ada ${pendingAuthMerge.pendingCount} perubahan sinkronisasi lokal yang belum terkirim. Gabungkan ke akun ${pendingAuthMerge.user.email} atau hapus data lokal?`
+      : `Ada ${pendingAuthMerge.journalCount} catatan dan ${pendingAuthMerge.reminderCount} pengingat yang tersimpan secara lokal. Gabungkan ke akun ${pendingAuthMerge.user.email} atau hapus data lokal?`}
+    tone="info"
+    confirmLabel="Gabungkan ke akun ini"
+    confirmVariant="primary"
+    cancelLabel="Hapus data lokal"
+    cancelVariant="danger-outline"
+    busy={isProcessingAuthMerge}
+    onConfirm={() => resolveAuthMerge('merge')}
+    onCancel={() => resolveAuthMerge('discard')}
   />
 {/if}
 
