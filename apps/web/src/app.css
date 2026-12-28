@@ -91,3 +91,281 @@ body {
   background: var(--border-hairline);
   border-radius: 999px;
 }
+
+/* Hide scrollbar on compact horizontal toolbars while preserving touch swipe */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Journalink Editorial Prose (TipTap / ProseMirror) */
+.journal-prose {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  font-size: 0.9375rem;
+  line-height: 1.72;
+  color: var(--ink-primary);
+  outline: none;
+  min-height: 220px;
+}
+
+.journal-prose-focus {
+  font-size: 1rem;
+  line-height: 1.8;
+  min-height: calc(100dvh - 280px);
+}
+
+.journal-prose p {
+  margin: 0.55em 0;
+}
+
+.journal-prose > *:first-child {
+  margin-top: 0;
+}
+
+.journal-prose > *:last-child {
+  margin-bottom: 0;
+}
+
+.journal-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--ink-muted);
+  opacity: 0.65;
+}
+
+.journal-prose h1,
+.journal-prose h2,
+.journal-prose h3 {
+  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
+  color: var(--ink-primary);
+  font-weight: 600;
+  line-height: 1.28;
+  margin: 1.15em 0 0.4em;
+}
+
+.journal-prose h1 {
+  font-size: 1.65rem;
+}
+
+.journal-prose h2 {
+  font-size: 1.35rem;
+}
+
+.journal-prose h3 {
+  font-size: 1.12rem;
+}
+
+.journal-prose strong {
+  font-weight: 700;
+}
+
+.journal-prose em {
+  font-style: italic;
+}
+
+.journal-prose s {
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
+.journal-prose mark {
+  background: var(--accent-amber-soft);
+  color: var(--ink-primary);
+  border-radius: 0.25rem;
+  padding: 0.05em 0.25em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.journal-prose a {
+  color: var(--accent-terracotta);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.journal-prose a:hover {
+  opacity: 0.85;
+}
+
+.journal-prose blockquote {
+  margin: 0.85em 0;
+  padding: 0.25em 0 0.25em 1em;
+  border-left: 3px solid var(--accent-terracotta);
+  color: var(--ink-secondary);
+  font-style: italic;
+}
+
+.journal-prose hr {
+  border: 0;
+  border-top: 1px solid var(--border-hairline);
+  margin: 1.25em 0;
+}
+
+.journal-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  font-size: 0.85em;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 0.35rem;
+  padding: 0.1em 0.35em;
+  color: var(--ink-primary);
+}
+
+.journal-prose pre {
+  margin: 0.9em 0;
+  padding: 0.85rem 1rem;
+  border-radius: 0.75rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  overflow-x: auto;
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.journal-prose pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+}
+
+.journal-prose ul:not([data-type='taskList']) {
+  list-style-type: disc;
+  padding-left: 1.4rem;
+  margin: 0.55em 0;
+}
+
+.journal-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.4rem;
+  margin: 0.55em 0;
+}
+
+.journal-prose li {
+  margin: 0.22em 0;
+}
+
+.journal-prose li p {
+  margin: 0;
+}
+
+/* Task List / Checklist */
+.journal-prose ul[data-type='taskList'] {
+  list-style: none;
+  padding-left: 0;
+  margin: 0.65em 0;
+}
+
+.journal-prose ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin: 0.35em 0;
+}
+
+.journal-prose ul[data-type='taskList'] li > label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0.25rem;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.journal-prose ul[data-type='taskList'] li > label input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 0.3rem;
+  border: 1.5px solid var(--border-hairline);
+  background: var(--bg-surface);
+  cursor: pointer;
+  display: grid;
+  place-content: center;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.journal-prose ul[data-type='taskList'] li > label input[type='checkbox']::before {
+  content: '';
+  width: 0.55rem;
+  height: 0.55rem;
+  transform: scale(0);
+  transition: transform 120ms ease;
+  box-shadow: inset 1em 1em #fff;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+}
+
+.journal-prose ul[data-type='taskList'] li > label input[type='checkbox']:checked {
+  background: var(--accent-sage);
+  border-color: var(--accent-sage);
+}
+
+.journal-prose ul[data-type='taskList'] li > label input[type='checkbox']:checked::before {
+  transform: scale(1);
+}
+
+.journal-prose ul[data-type='taskList'] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.journal-prose ul[data-type='taskList'] li[data-checked='true'] > div {
+  text-decoration: line-through;
+  color: var(--ink-muted);
+}
+
+.journal-prose ul[data-type='taskList'] ul[data-type='taskList'] {
+  margin-top: 0.3em;
+  margin-bottom: 0;
+}
+
+/* Tables */
+.journal-prose .tableWrapper {
+  overflow-x: auto;
+  margin: 0.9em 0;
+}
+
+.journal-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 280px;
+  font-size: 0.875rem;
+}
+
+.journal-prose th,
+.journal-prose td {
+  border: 1px solid var(--border-hairline);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+  vertical-align: top;
+  position: relative;
+}
+
+.journal-prose th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.journal-prose td > p,
+.journal-prose th > p {
+  margin: 0;
+}
+
+.journal-prose .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--accent-terracotta-soft);
+  opacity: 0.45;
+  pointer-events: none;
+}

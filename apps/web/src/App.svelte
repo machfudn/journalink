@@ -59,12 +59,19 @@
   let viewMonth = $state(parseLocalDate(today).getMonth());
 
   let theme = $state<'light' | 'dark'>('light');
+  let autoSaveEnabled = $state(true);
+  let pendingDateSwitch = $state<string | null>(null);
   let showAuthModal = $state(false);
   let showConflictDrawer = $state(false);
   let showMobileMonth = $state(false);
   let showMonthPicker = $state(false);
   let showSearchModal = $state(false);
   let monthPickerContainerEl = $state<HTMLDivElement | null>(null);
+  let journalEditorRef = $state<{
+    flushSave: () => Promise<void>;
+    hasUnsavedChanges: () => boolean;
+    discardChanges: () => void;
+  } | null>(null);
   let highlightedReminderId = $state<string | null>(null);
   let highlightReminderTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -90,6 +97,11 @@
     theme = next;
     document.documentElement.setAttribute('data-theme', next);
     void storage?.setMeta('theme', next);
+  }
+
+  function handleToggleAutoSave(next: boolean) {
+    autoSaveEnabled = next;
+    void storage?.setMeta('autoSave', next ? '1' : '0');
   }
 
   async function refreshCalendarData() {
@@ -172,7 +184,7 @@
     }
   }
 
-  async function selectDate(dateStr: string) {
+  async function applyDateSelection(dateStr: string) {
     selectedDate = dateStr;
     const dt = parseLocalDate(dateStr);
     if (dt.getFullYear() !== viewYear || dt.getMonth() !== viewMonth) {
@@ -180,6 +192,38 @@
       viewMonth = dt.getMonth();
     }
     await refreshCalendarData();
+  }
+
+  async function selectDate(dateStr: string) {
+    if (dateStr !== selectedDate) {
+      if (autoSaveEnabled) {
+        await journalEditorRef?.flushSave();
+      } else if (journalEditorRef?.hasUnsavedChanges()) {
+        pendingDateSwitch = dateStr;
+        return;
+      }
+    }
+    await applyDateSelection(dateStr);
+  }
+
+  async function confirmSaveAndSwitch() {
+    const target = pendingDateSwitch;
+    if (!target) return;
+    await journalEditorRef?.flushSave();
+    pendingDateSwitch = null;
+    await applyDateSelection(target);
+  }
+
+  async function confirmDiscardAndSwitch() {
+    const target = pendingDateSwitch;
+    if (!target) return;
+    journalEditorRef?.discardChanges();
+    pendingDateSwitch = null;
+    await applyDateSelection(target);
+  }
+
+  function cancelDateSwitch() {
+    pendingDateSwitch = null;
   }
 
   function shiftMonth(delta: number) {
@@ -348,10 +392,19 @@
       return;
     }
 
+    if (pendingDateSwitch !== null) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelDateSwitch();
+      }
+      return;
+    }
+
     if (showSearchModal || showMonthPicker || showAuthModal || showConflictDrawer) return;
 
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
     if (e.key === '/') {
       e.preventDefault();
       openSearch();
@@ -375,6 +428,13 @@
         applyTheme(savedTheme);
       } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
         applyTheme('dark');
+      }
+
+      const savedAutoSave = await storage.getMeta('autoSave');
+      if (savedAutoSave === '0') {
+        autoSaveEnabled = false;
+      } else if (savedAutoSave === '1') {
+        autoSaveEnabled = true;
       }
 
       syncEngine.onStateChange = (info) => {
@@ -742,8 +802,11 @@
       </div>
 
       <JournalEditor
+        bind:this={journalEditorRef}
         localDate={selectedDate}
         entry={currentJournal}
+        {autoSaveEnabled}
+        onToggleAutoSave={handleToggleAutoSave}
         onSave={handleSaveJournal}
         onDelete={handleDeleteJournal}
       />
@@ -799,4 +862,55 @@
     onSelect={(item) => void handleSelectSearchResult(item)}
     onClose={() => (showSearchModal = false)}
   />
+{/if}
+
+{#if pendingDateSwitch !== null}
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="unsaved-switch-title"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+  >
+    <div class="paper-card w-full max-w-md rounded-2xl p-5">
+      <h2
+        id="unsaved-switch-title"
+        class="font-serif-editorial text-xl font-medium"
+        style="color: var(--ink-primary);"
+      >
+        Ada perubahan belum disimpan
+      </h2>
+      <p class="mt-2 text-sm leading-relaxed" style="color: var(--ink-secondary);">
+        Auto-save sedang nonaktif. Mau simpan perubahan tanggal
+        <span class="tabular-nums font-medium">{formatDisplayDate(selectedDate)}</span>
+        sebelum pindah ke
+        <span class="tabular-nums font-medium">{formatDisplayDate(pendingDateSwitch)}</span>?
+      </p>
+      <div class="mt-5 flex flex-wrap justify-end gap-2">
+        <button
+          type="button"
+          onclick={cancelDateSwitch}
+          class="focus-ring rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer"
+          style="border-color: var(--border-hairline); color: var(--ink-secondary);"
+        >
+          Batal
+        </button>
+        <button
+          type="button"
+          onclick={() => void confirmDiscardAndSwitch()}
+          class="focus-ring rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer"
+          style="border-color: var(--accent-terracotta); color: var(--accent-terracotta);"
+        >
+          Buang Perubahan
+        </button>
+        <button
+          type="button"
+          onclick={() => void confirmSaveAndSwitch()}
+          class="focus-ring rounded-xl px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+          style="background: var(--ink-primary); color: var(--bg-surface);"
+        >
+          Simpan &amp; Pindah
+        </button>
+      </div>
+    </div>
+  </div>
 {/if}
