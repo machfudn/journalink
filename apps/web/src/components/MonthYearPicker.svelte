@@ -81,7 +81,7 @@
 <div
   role="dialog"
   aria-label={mode === 'months' ? 'Pilih bulan dan tahun' : 'Pilih tahun'}
-  class="paper-card absolute left-0 top-full z-30 mt-2 w-[304px] max-w-[calc(100vw-2rem)] rounded-2xl p-3.5 sm:w-[328px]"
+  class="paper-card absolute left-0 right-0 top-full z-30 mt-2 w-full rounded-2xl p-3 sm:right-auto sm:w-[328px] sm:p-3.5"
   style="box-shadow: 0 12px 36px rgba(31, 28, 24, 0.14);"
 >
   <!-- Picker Header -->
@@ -132,7 +132,7 @@
             onClose();
           }}
           aria-pressed={draftYear === viewYear && idx === viewMonth}
-          class="focus-ring flex h-12 flex-col items-center justify-center gap-1 rounded-xl border px-1 text-xs font-medium transition-all cursor-pointer"
+          class="focus-ring flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border px-1 text-xs font-medium transition-all cursor-pointer"
           style={draftYear === viewYear && idx === viewMonth
             ? 'background: var(--ink-primary); color: var(--bg-surface); border-color: var(--ink-primary);'
             : draftYear === currentYear && idx === currentMonth
@@ -167,7 +167,7 @@
           type="button"
           onclick={() => pickYear(y)}
           aria-pressed={y === draftYear}
-          class="focus-ring tabular-nums flex h-12 flex-col items-center justify-center gap-1 rounded-xl border text-sm font-medium transition-all cursor-pointer"
+          class="focus-ring tabular-nums flex h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-xl border text-sm font-medium transition-all cursor-pointer"
           style={y === draftYear
             ? 'background: var(--ink-primary); color: var(--bg-surface); border-color: var(--ink-primary);'
             : y === currentYear

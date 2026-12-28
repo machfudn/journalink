@@ -247,7 +247,7 @@
       class="space-y-2 border-b px-4 py-2.5"
       style="border-color: var(--border-hairline); background: var(--bg-subtle);"
     >
-      <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+      <div class="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-0.5">
         <!-- Type Filters -->
         {#each [
           { key: 'all', label: 'Semua' },

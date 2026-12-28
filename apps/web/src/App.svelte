@@ -540,27 +540,29 @@
 
 <svelte:window onkeydown={handleKeydown} onpointerdown={handleWindowPointerDown} />
 
-<div class="mx-auto min-h-dvh max-w-6xl px-4 pb-16 pt-4 sm:px-6 sm:pt-6">
+<div
+  class="mx-auto min-h-dvh w-full min-w-0 max-w-6xl overflow-x-clip pb-[max(4rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:pt-6"
+>
   <!-- Top Bar -->
-  <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
-    <div class="flex items-center gap-2.5">
+  <header class="mb-5 flex min-w-0 flex-wrap items-center justify-between gap-2.5 sm:mb-6 sm:gap-3">
+    <div class="flex min-w-0 items-center gap-2.5">
       <div
-        class="flex h-9 w-9 items-center justify-center rounded-xl"
+        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
         style="background: var(--ink-primary); color: var(--bg-surface);"
       >
         <BookOpen class="h-4.5 w-4.5" />
       </div>
-      <div>
+      <div class="min-w-0">
         <h1 class="font-serif-editorial text-xl font-semibold leading-none" style="color: var(--ink-primary);">
           Journalink
         </h1>
-        <p class="mt-0.5 text-[11px]" style="color: var(--ink-muted);">
+        <p class="mt-0.5 truncate text-[11px]" style="color: var(--ink-muted);">
           Catatan harian & pengingat offline-first
         </p>
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2">
       <button
         type="button"
         onclick={openSearch}
@@ -670,56 +672,43 @@
   {/if}
 
   <!-- Main Workspace -->
-  <div class="grid gap-6 lg:grid-cols-[minmax(330px,420px)_1fr]">
+  <div class="grid min-w-0 gap-5 sm:gap-6 lg:grid-cols-[minmax(330px,420px)_1fr]">
     <!-- Calendar Column -->
-    <section class="space-y-3">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center gap-1">
+    <section class="min-w-0 space-y-3">
+      <div bind:this={monthPickerContainerEl} class="relative flex min-w-0 items-center justify-between gap-1.5 sm:gap-2">
+        <div class="flex min-w-0 items-center gap-0.5 sm:gap-1">
           <button
             type="button"
             onclick={() => shiftMonth(-1)}
-            class="focus-ring rounded-lg p-1.5 cursor-pointer"
+            class="focus-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-lg cursor-pointer"
             style="color: var(--ink-secondary);"
             aria-label="Bulan sebelumnya"
           >
             <ChevronLeft class="h-4 w-4" />
           </button>
 
-          <div bind:this={monthPickerContainerEl} class="relative">
-            <button
-              type="button"
-              onclick={() => (showMonthPicker = !showMonthPicker)}
-              aria-expanded={showMonthPicker}
-              aria-haspopup="dialog"
-              title="Klik untuk memilih bulan atau tahun"
-              class="focus-ring font-serif-editorial inline-flex min-w-[144px] items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-lg font-medium transition-colors cursor-pointer"
-              style={showMonthPicker
-                ? 'background: var(--bg-subtle); color: var(--ink-primary);'
-                : 'color: var(--ink-primary);'}
-            >
-              <span>{MONTH_NAMES_ID[viewMonth]} <span class="tabular-nums">{viewYear}</span></span>
-              <ChevronDown
-                class={`h-4 w-4 shrink-0 transition-transform ${showMonthPicker ? 'rotate-180' : ''}`}
-                style="color: var(--ink-muted);"
-              />
-            </button>
-
-            {#if showMonthPicker}
-              <MonthYearPicker
-                {viewYear}
-                {viewMonth}
-                {today}
-                activity={activityIndex}
-                onSelectMonth={handleSelectMonthYear}
-                onClose={() => (showMonthPicker = false)}
-              />
-            {/if}
-          </div>
+          <button
+            type="button"
+            onclick={() => (showMonthPicker = !showMonthPicker)}
+            aria-expanded={showMonthPicker}
+            aria-haspopup="dialog"
+            title="Klik untuk memilih bulan atau tahun"
+            class="focus-ring font-serif-editorial inline-flex min-w-0 items-center justify-center gap-1 rounded-xl px-2 py-1 text-base font-medium transition-colors cursor-pointer sm:px-2.5 sm:text-lg"
+            style={showMonthPicker
+              ? 'background: var(--bg-subtle); color: var(--ink-primary);'
+              : 'color: var(--ink-primary);'}
+          >
+            <span class="truncate">{MONTH_NAMES_ID[viewMonth]} <span class="tabular-nums">{viewYear}</span></span>
+            <ChevronDown
+              class={`h-4 w-4 shrink-0 transition-transform ${showMonthPicker ? 'rotate-180' : ''}`}
+              style="color: var(--ink-muted);"
+            />
+          </button>
 
           <button
             type="button"
             onclick={() => shiftMonth(1)}
-            class="focus-ring rounded-lg p-1.5 cursor-pointer"
+            class="focus-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-lg cursor-pointer"
             style="color: var(--ink-secondary);"
             aria-label="Bulan berikutnya"
           >
@@ -727,7 +716,18 @@
           </button>
         </div>
 
-        <div class="flex items-center gap-2">
+        {#if showMonthPicker}
+          <MonthYearPicker
+            {viewYear}
+            {viewMonth}
+            {today}
+            activity={activityIndex}
+            onSelectMonth={handleSelectMonthYear}
+            onClose={() => (showMonthPicker = false)}
+          />
+        {/if}
+
+        <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onclick={() => selectDate(today)}
@@ -786,17 +786,17 @@
     </section>
 
     <!-- Day Detail Panel -->
-    <main class="paper-card space-y-6 rounded-2xl p-5 sm:p-7">
-      <div class="flex flex-wrap items-baseline justify-between gap-2 border-b pb-4" style="border-color: var(--border-hairline);">
-        <div>
+    <main class="paper-card min-w-0 space-y-5 rounded-2xl p-4 sm:space-y-6 sm:p-7">
+      <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-2 border-b pb-4" style="border-color: var(--border-hairline);">
+        <div class="min-w-0">
           <p class="text-[11px] font-semibold tracking-wider uppercase" style="color: var(--accent-terracotta);">
             {selectedDate === today ? 'Hari Ini' : 'Tanggal Terpilih'}
           </p>
-          <h2 class="font-serif-editorial mt-1 text-2xl sm:text-3xl font-medium" style="color: var(--ink-primary);">
+          <h2 class="font-serif-editorial mt-1 text-2xl font-medium [overflow-wrap:anywhere] sm:text-3xl" style="color: var(--ink-primary);">
             {formatLongDateId(selectedDate)}
           </h2>
         </div>
-        <span class="tabular-nums text-xs" style="color: var(--ink-muted);">
+        <span class="tabular-nums shrink-0 text-xs" style="color: var(--ink-muted);">
           {formatDisplayDate(selectedDate)}
         </span>
       </div>
@@ -826,12 +826,15 @@
 
 <!-- In-app Reminder Toast -->
 {#if activeToast}
-  <div class="fixed bottom-4 right-4 z-40 max-w-sm rounded-2xl border p-4 shadow-lg" style="background: var(--bg-surface); border-color: var(--accent-terracotta);">
-    <div class="flex items-start gap-3">
+  <div
+    class="fixed inset-x-3 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 rounded-2xl border p-4 shadow-lg sm:inset-x-auto sm:right-4 sm:max-w-sm"
+    style="background: var(--bg-surface); border-color: var(--accent-terracotta);"
+  >
+    <div class="flex min-w-0 items-start gap-3">
       <Bell class="mt-0.5 h-4 w-4 shrink-0" style="color: var(--accent-terracotta);" />
-      <div>
-        <p class="text-sm font-semibold" style="color: var(--ink-primary);">{activeToast.title}</p>
-        <p class="mt-0.5 text-xs" style="color: var(--ink-secondary);">{activeToast.body}</p>
+      <div class="min-w-0">
+        <p class="text-sm font-semibold [overflow-wrap:anywhere]" style="color: var(--ink-primary);">{activeToast.title}</p>
+        <p class="mt-0.5 text-xs [overflow-wrap:anywhere]" style="color: var(--ink-secondary);">{activeToast.body}</p>
       </div>
     </div>
   </div>

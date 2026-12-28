@@ -312,8 +312,8 @@
 <div
   onkeydown={handleWrapperKeydown}
   class={focusMode
-    ? 'flex min-h-0 flex-1 flex-col rounded-2xl border'
-    : 'overflow-hidden rounded-xl border transition-colors'}
+    ? 'flex min-h-0 min-w-0 max-w-full flex-1 flex-col rounded-2xl border'
+    : 'min-w-0 max-w-full overflow-hidden rounded-xl border transition-colors'}
   style="border-color: var(--border-hairline); background: var(--bg-surface);"
 >
   <JournalToolbar
@@ -328,7 +328,7 @@
     {onToggleFocus}
   />
 
-  <div class={focusMode ? 'flex-1 overflow-y-auto px-5 py-4 sm:px-7 sm:py-5' : 'px-3.5 py-3'}>
+  <div class={focusMode ? 'min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-7 sm:py-5' : 'min-w-0 px-3 py-3 sm:px-3.5'}>
     <!-- WYSIWYG container (kept mounted so TipTap history stays intact) -->
     <div bind:this={editorMountEl} class={rawMode ? 'hidden' : 'block'}></div>
 

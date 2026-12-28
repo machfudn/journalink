@@ -3,6 +3,8 @@
   import {
     Bold,
     CheckSquare,
+    ChevronLeft,
+    ChevronRight,
     Code,
     Code2,
     Columns3,
@@ -58,6 +60,35 @@
   let showLinkPopover = $state(false);
   let linkUrl = $state('');
   let linkInputEl = $state<HTMLInputElement | null>(null);
+  let toolbarEl = $state<HTMLDivElement | null>(null);
+  let canScrollLeft = $state(false);
+  let canScrollRight = $state(false);
+
+  function updateScrollHints() {
+    if (!toolbarEl) {
+      canScrollLeft = false;
+      canScrollRight = false;
+      return;
+    }
+    const maxScroll = toolbarEl.scrollWidth - toolbarEl.clientWidth;
+    canScrollLeft = toolbarEl.scrollLeft > 2;
+    canScrollRight = maxScroll - toolbarEl.scrollLeft > 2;
+  }
+
+  function scrollToolbar(direction: -1 | 1) {
+    if (!toolbarEl) return;
+    const step = Math.max(120, Math.round(toolbarEl.clientWidth * 0.75));
+    toolbarEl.scrollBy({ left: direction * step, behavior: 'smooth' });
+  }
+
+  $effect(() => {
+    const el = toolbarEl;
+    if (!el) return;
+    updateScrollHints();
+    const ro = new ResizeObserver(updateScrollHints);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
 
   function preventFocusLoss(e: MouseEvent) {
     e.preventDefault();
@@ -130,13 +161,35 @@
   }
 </script>
 
-<div class="relative border-b" style="border-color: var(--border-hairline);">
-  <div class="flex items-center justify-between gap-1 px-1.5 py-1.5">
-    <div
-      class="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto"
-      role="toolbar"
-      aria-label="Alat format jurnal"
-    >
+<div class="relative min-w-0 max-w-full border-b" style="border-color: var(--border-hairline);">
+  <div class="flex min-w-0 max-w-full items-center justify-between gap-1 px-1.5 py-1.5">
+    <div class="relative min-w-0 flex-1 overflow-hidden">
+      {#if canScrollLeft}
+        <div
+          class="pointer-events-none absolute inset-y-0 left-0 z-10 flex items-center pr-3"
+          style="background: linear-gradient(to right, var(--bg-surface) 58%, transparent);"
+        >
+          <button
+            type="button"
+            onmousedown={preventFocusLoss}
+            onclick={() => scrollToolbar(-1)}
+            title="Geser toolbar ke kiri"
+            aria-label="Geser toolbar ke kiri"
+            class="focus-ring pointer-events-auto inline-flex h-8 w-6 items-center justify-center rounded-md transition-colors cursor-pointer hover:bg-[var(--bg-hover)] sm:h-7"
+            style="color: var(--ink-secondary); background: var(--bg-surface);"
+          >
+            <ChevronLeft class="h-4 w-4" />
+          </button>
+        </div>
+      {/if}
+
+      <div
+        bind:this={toolbarEl}
+        onscroll={updateScrollHints}
+        class="no-scrollbar toolbar-scroll flex w-full min-w-0 items-center gap-0.5"
+        role="toolbar"
+        aria-label="Alat format jurnal"
+      >
       <!-- Undo / Redo -->
       <button
         type="button"
@@ -145,7 +198,7 @@
         onclick={() => editor?.chain().focus().undo().run()}
         title="Urungkan (Ctrl+Z)"
         aria-label="Urungkan"
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style="color: var(--ink-secondary);"
       >
         <Undo2 class="h-3.5 w-3.5" />
@@ -157,7 +210,7 @@
         onclick={() => editor?.chain().focus().redo().run()}
         title="Ulangi (Ctrl+Y)"
         aria-label="Ulangi"
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style="color: var(--ink-secondary);"
       >
         <Redo2 class="h-3.5 w-3.5" />
@@ -174,7 +227,7 @@
         title="Judul Besar (# )"
         aria-label="Heading 1"
         aria-pressed={isActive('heading', { level: 1 })}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('heading', { level: 1 }))}
       >
         <Heading1 class="h-3.5 w-3.5" />
@@ -187,7 +240,7 @@
         title="Subjudul (## )"
         aria-label="Heading 2"
         aria-pressed={isActive('heading', { level: 2 })}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('heading', { level: 2 }))}
       >
         <Heading2 class="h-3.5 w-3.5" />
@@ -200,7 +253,7 @@
         title="Subjudul Kecil (### )"
         aria-label="Heading 3"
         aria-pressed={isActive('heading', { level: 3 })}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('heading', { level: 3 }))}
       >
         <Heading3 class="h-3.5 w-3.5" />
@@ -217,7 +270,7 @@
         title="Tebal (Ctrl+B / **teks**)"
         aria-label="Tebal"
         aria-pressed={isActive('bold')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('bold'))}
       >
         <Bold class="h-3.5 w-3.5" />
@@ -230,7 +283,7 @@
         title="Miring (Ctrl+I / *teks*)"
         aria-label="Miring"
         aria-pressed={isActive('italic')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('italic'))}
       >
         <Italic class="h-3.5 w-3.5" />
@@ -243,7 +296,7 @@
         title="Coret (~~teks~~)"
         aria-label="Coret"
         aria-pressed={isActive('strike')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('strike'))}
       >
         <Strikethrough class="h-3.5 w-3.5" />
@@ -256,7 +309,7 @@
         title="Sorot hangat (==teks==)"
         aria-label="Sorot"
         aria-pressed={isActive('highlight')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('highlight'))}
       >
         <Highlighter class="h-3.5 w-3.5" />
@@ -269,7 +322,7 @@
         title="Kode sebaris (`kode`)"
         aria-label="Kode sebaris"
         aria-pressed={isActive('code')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('code'))}
       >
         <Code class="h-3.5 w-3.5" />
@@ -286,7 +339,7 @@
         title="Daftar poin (- )"
         aria-label="Daftar poin"
         aria-pressed={isActive('bulletList')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('bulletList'))}
       >
         <List class="h-3.5 w-3.5" />
@@ -299,7 +352,7 @@
         title="Daftar bernomor (1. )"
         aria-label="Daftar bernomor"
         aria-pressed={isActive('orderedList')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('orderedList'))}
       >
         <ListOrdered class="h-3.5 w-3.5" />
@@ -312,7 +365,7 @@
         title="Checklist tugas (- [ ] )"
         aria-label="Checklist tugas"
         aria-pressed={isActive('taskList')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('taskList'))}
       >
         <CheckSquare class="h-3.5 w-3.5" />
@@ -325,7 +378,7 @@
         title="Kutipan (> )"
         aria-label="Kutipan"
         aria-pressed={isActive('blockquote')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('blockquote'))}
       >
         <Quote class="h-3.5 w-3.5" />
@@ -337,7 +390,7 @@
         onclick={() => editor?.chain().focus().setHorizontalRule().run()}
         title="Garis pemisah (---)"
         aria-label="Garis pemisah"
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style="color: var(--ink-secondary);"
       >
         <Minus class="h-3.5 w-3.5" />
@@ -354,7 +407,7 @@
         title="Tautan / Link"
         aria-label="Tautan"
         aria-pressed={isActive('link') || showLinkPopover}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('link') || showLinkPopover)}
       >
         <Link2 class="h-3.5 w-3.5" />
@@ -367,7 +420,7 @@
         title="Blok kode (```)"
         aria-label="Blok kode"
         aria-pressed={isActive('codeBlock')}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isActive('codeBlock'))}
       >
         <Code2 class="h-3.5 w-3.5" />
@@ -381,11 +434,31 @@
         title="Sisip tabel 3×3"
         aria-label="Sisip tabel"
         aria-pressed={isInTable}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed hover:bg-[var(--bg-hover)]"
         style={btnStyle(isInTable)}
       >
         <Table2 class="h-3.5 w-3.5" />
       </button>
+      </div>
+
+      {#if canScrollRight}
+        <div
+          class="pointer-events-none absolute inset-y-0 right-0 z-10 flex items-center pl-3"
+          style="background: linear-gradient(to left, var(--bg-surface) 58%, transparent);"
+        >
+          <button
+            type="button"
+            onmousedown={preventFocusLoss}
+            onclick={() => scrollToolbar(1)}
+            title="Geser toolbar ke kanan"
+            aria-label="Geser toolbar ke kanan"
+            class="focus-ring pointer-events-auto inline-flex h-8 w-6 items-center justify-center rounded-md transition-colors cursor-pointer hover:bg-[var(--bg-hover)] sm:h-7"
+            style="color: var(--ink-secondary); background: var(--bg-surface);"
+          >
+            <ChevronRight class="h-4 w-4" />
+          </button>
+        </div>
+      {/if}
     </div>
 
     <!-- Mode toggles pinned right -->
@@ -400,7 +473,7 @@
         title={rawMode ? 'Kembali ke mode visual (WYSIWYG)' : 'Lihat / edit Raw Markdown'}
         aria-label={rawMode ? 'Mode visual' : 'Mode Raw Markdown'}
         aria-pressed={rawMode}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
         style={btnStyle(rawMode)}
       >
         <FileCode2 class="h-3.5 w-3.5" />
@@ -415,7 +488,7 @@
         title={focusMode ? 'Keluar Mode Fokus (Esc)' : 'Mode Fokus (layar penuh)'}
         aria-label={focusMode ? 'Keluar Mode Fokus' : 'Mode Fokus'}
         aria-pressed={focusMode}
-        class="focus-ring inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
+        class="focus-ring inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer hover:bg-[var(--bg-hover)]"
         style={btnStyle(focusMode)}
       >
         {#if focusMode}
@@ -496,7 +569,7 @@
         onkeydown={handleLinkKeydown}
         placeholder="https://contoh.com"
         aria-label="URL tautan"
-        class="min-w-[160px] flex-1 rounded-lg border px-2.5 py-1 text-xs outline-none"
+        class="min-w-0 flex-1 rounded-lg border px-2.5 py-1 text-xs outline-none"
         style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-primary);"
       />
       {#if linkUrl.trim()}

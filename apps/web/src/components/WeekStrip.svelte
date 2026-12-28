@@ -12,12 +12,12 @@
   let cells = $derived(buildWeekCells(selectedDate));
 </script>
 
-<div class="paper-card grid grid-cols-7 gap-1 rounded-2xl p-2">
+<div class="paper-card grid min-w-0 grid-cols-7 gap-1 rounded-2xl p-1.5 sm:p-2">
   {#each cells as cell, i (cell.dateStr)}
     <button
       type="button"
       onclick={() => onSelectDate(cell.dateStr)}
-      class="focus-ring flex flex-col items-center gap-1 rounded-xl py-2 transition-all cursor-pointer"
+      class="focus-ring flex min-w-0 flex-col items-center gap-1 rounded-xl py-2 transition-all cursor-pointer"
       style={cell.dateStr === selectedDate
         ? 'background: var(--ink-primary); color: var(--bg-surface);'
         : cell.dateStr === today

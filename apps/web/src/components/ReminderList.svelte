@@ -127,7 +127,7 @@
 
 <svelte:window onkeydown={handleEditKeydown} />
 
-<div class="space-y-3 border-t pt-5" style="border-color: var(--border-hairline);">
+<div class="min-w-0 space-y-3 border-t pt-5" style="border-color: var(--border-hairline);">
   <div class="flex items-center justify-between">
     <h3 class="flex items-center gap-2 text-sm font-semibold" style="color: var(--ink-primary);">
       <Bell class="h-4 w-4" style="color: var(--accent-terracotta);" />
@@ -158,7 +158,7 @@
           bind:value={title}
           required
           placeholder="Ingatkan saya untuk…"
-          class="flex-1 rounded-lg border px-3 py-2 text-sm outline-none"
+          class="min-w-0 flex-1 rounded-lg border px-3 py-2 text-sm outline-none"
           style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-primary);"
         />
         <TimePicker bind:value={dueTime} />
@@ -231,7 +231,7 @@
                   bind:value={editDate}
                   required
                   aria-label="Edit tanggal pengingat"
-                  class="flex-1 rounded-lg border px-3 py-2 text-xs outline-none"
+                  class="min-w-0 flex-1 rounded-lg border px-3 py-2 text-xs outline-none"
                   style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-primary);"
                 />
                 <TimePicker bind:value={editDueTime} />
@@ -289,9 +289,9 @@
                 {/if}
               </button>
               <div class="min-w-0 flex-1">
-                <div class="flex items-baseline justify-between gap-2">
+                <div class="flex min-w-0 items-baseline justify-between gap-2">
                   <p
-                    class="text-sm font-medium"
+                    class="min-w-0 text-sm font-medium [overflow-wrap:anywhere]"
                     style={`color: var(--ink-primary); ${reminder.completedAt ? 'text-decoration: line-through;' : ''}`}
                   >
                     {reminder.title}
@@ -304,7 +304,7 @@
                   </span>
                 </div>
                 {#if reminder.notes}
-                  <p class="mt-0.5 text-xs" style="color: var(--ink-muted);">{reminder.notes}</p>
+                  <p class="mt-0.5 text-xs [overflow-wrap:anywhere]" style="color: var(--ink-muted);">{reminder.notes}</p>
                 {/if}
               </div>
               {#if confirmDeleteId === reminder.id}

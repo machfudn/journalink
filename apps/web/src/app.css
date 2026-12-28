@@ -51,6 +51,10 @@ html,
 body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -102,6 +106,19 @@ body {
   display: none;
 }
 
+/* Smooth horizontal touch scrolling for compact mobile toolbars */
+.toolbar-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+}
+
+.toolbar-scroll > * {
+  touch-action: pan-x;
+}
+
 /* Journalink Editorial Prose (TipTap / ProseMirror) */
 .journal-prose {
   font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
@@ -110,6 +127,9 @@ body {
   color: var(--ink-primary);
   outline: none;
   min-height: 220px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .journal-prose-focus {
@@ -225,7 +245,9 @@ body {
   border-radius: 0.75rem;
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
+  max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   font-size: 0.84rem;
   line-height: 1.55;
 }
@@ -330,7 +352,9 @@ body {
 
 /* Tables */
 .journal-prose .tableWrapper {
+  max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   margin: 0.9em 0;
 }
 

@@ -440,11 +440,11 @@
 
 <div
   class={focusMode
-    ? 'fixed inset-0 z-50 flex flex-col overflow-hidden px-4 py-4 sm:px-8 sm:py-6'
-    : 'space-y-4'}
+    ? 'fixed inset-0 z-50 flex flex-col overflow-hidden px-3 py-4 sm:px-8 sm:py-6'
+    : 'min-w-0 max-w-full space-y-4'}
   style={focusMode ? 'background: var(--bg-canvas);' : ''}
 >
-  <div class={focusMode ? 'mx-auto flex h-full w-full max-w-3xl flex-col gap-4' : 'space-y-4'}>
+  <div class={focusMode ? 'mx-auto flex h-full w-full min-w-0 max-w-3xl flex-col gap-4' : 'min-w-0 max-w-full space-y-4'}>
     {#if focusMode}
       <div class="flex items-center justify-between gap-2">
         <div class="flex flex-wrap gap-1.5">
@@ -558,11 +558,11 @@
     />
 
     {#if !focusMode}
-      <div class="space-y-1.5">
+      <div class="min-w-0 space-y-1.5">
         <div
           role="presentation"
           onclick={() => tagInputEl?.focus()}
-          class="flex min-h-[38px] flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5 transition-colors cursor-text"
+          class="flex min-h-[38px] min-w-0 flex-wrap items-center gap-1.5 rounded-xl border px-3 py-1.5 transition-colors cursor-text"
           style={`border-color: ${tagHint ? 'var(--accent-terracotta)' : 'var(--border-hairline)'};`}
         >
           <Tag class="h-3.5 w-3.5 shrink-0" style="color: var(--ink-muted);" />
@@ -605,7 +605,7 @@
                 ? 'Ketik tag lalu Enter atau koma…'
                 : 'Tambah tag…'}
             aria-label="Tambah tag jurnal"
-            class="min-w-[120px] flex-1 bg-transparent py-0.5 text-xs outline-none placeholder:opacity-50 disabled:cursor-not-allowed"
+            class="min-w-[96px] flex-1 bg-transparent py-0.5 text-xs outline-none placeholder:opacity-50 disabled:cursor-not-allowed"
             style="color: var(--ink-secondary);"
           />
 

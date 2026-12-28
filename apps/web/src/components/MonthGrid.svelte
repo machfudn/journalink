@@ -20,10 +20,10 @@
   let cells = $derived(buildMonthCells(year, monthIndex));
 </script>
 
-<div class="paper-card rounded-2xl p-3 sm:p-5">
+<div class="paper-card min-w-0 rounded-2xl p-2.5 sm:p-5">
   <div class="mb-2 grid grid-cols-7 gap-1 text-center">
     {#each DAY_NAMES_SHORT_ID as dayName}
-      <div class="py-1 text-[11px] font-semibold tracking-wider uppercase" style="color: var(--ink-muted);">
+      <div class="min-w-0 py-1 text-[10px] font-semibold tracking-wider uppercase sm:text-[11px]" style="color: var(--ink-muted);">
         {dayName}
       </div>
     {/each}
@@ -36,7 +36,7 @@
         onclick={() => onSelectDate(cell.dateStr)}
         aria-label={`Pilih tanggal ${formatDisplayDate(cell.dateStr)}`}
         aria-pressed={cell.dateStr === selectedDate}
-        class="focus-ring relative flex h-12 sm:h-14 flex-col items-center justify-between rounded-xl border p-1.5 transition-all cursor-pointer"
+        class="focus-ring relative flex h-12 min-w-0 flex-col items-center justify-between rounded-xl border p-1 transition-all cursor-pointer sm:h-14 sm:p-1.5"
         style={cell.dateStr === selectedDate
           ? 'background: var(--ink-primary); color: var(--bg-surface); border-color: var(--ink-primary);'
           : cell.dateStr === today
