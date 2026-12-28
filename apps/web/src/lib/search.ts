@@ -1,5 +1,6 @@
 import type { JournalEntry, Mood, Reminder } from '@journalink/shared';
 import { MONTH_NAMES_ID, formatLongDateId, parseLocalDate } from './date.js';
+import { stripMarkdown } from './markdown.js';
 import { MOOD_OPTIONS } from './moods.js';
 
 export const MONTH_NAMES_SHORT_ID = [
@@ -255,7 +256,7 @@ export function parseSearchQuery(rawQuery: string): ParsedQuery {
 }
 
 export function buildSnippet(text: string, terms: string[], maxLen = 110): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
+  const cleaned = stripMarkdown(text);
   if (!cleaned) return '';
   if (cleaned.length <= maxLen) return cleaned;
 

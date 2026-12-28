@@ -2,6 +2,7 @@
   import type { ConflictSnapshot } from '@journalink/shared';
   import { AlertTriangle, RotateCcw, X } from 'lucide-svelte';
   import { formatDateTime, formatDisplayDate } from '../lib/date.js';
+  import { hasMarkdownSyntax } from '../lib/markdown.js';
 
   interface Props {
     conflicts: ConflictSnapshot[];
@@ -32,8 +33,18 @@
     <div class="space-y-3">
       {#each conflicts as cf (cf.id)}
         <div class="rounded-xl border p-3.5" style="border-color: var(--border-hairline); background: var(--bg-subtle);">
-          <div class="mb-2 flex items-center justify-between text-xs" style="color: var(--ink-muted);">
-            <span class="tabular-nums font-medium">{formatDisplayDate(cf.localDate)}</span>
+          <div class="mb-2 flex items-center justify-between gap-2 text-xs" style="color: var(--ink-muted);">
+            <div class="flex items-center gap-2">
+              <span class="tabular-nums font-medium">{formatDisplayDate(cf.localDate)}</span>
+              {#if hasMarkdownSyntax(cf.losingBody)}
+                <span
+                  class="rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                  style="background: var(--bg-surface); border: 1px solid var(--border-hairline); color: var(--ink-secondary);"
+                >
+                  Markdown
+                </span>
+              {/if}
+            </div>
             <span>Disimpan {formatDateTime(cf.createdAt)}</span>
           </div>
           {#if cf.losingTitle}
