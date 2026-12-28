@@ -53,7 +53,28 @@ jobs:
           npx cap sync android
 
       - name: Apply custom Android app icons
-        run: cp -r apps/web/resources/android/res/. apps/web/android/app/src/main/res/
+        run: |
+          RES_DIR="apps/web/android/app/src/main/res"
+          rm -f "$RES_DIR/drawable-v24/ic_launcher_foreground.xml"
+          rm -f "$RES_DIR"/mipmap-*/ic_launcher_foreground.png
+          cp -r apps/web/resources/android/res/. "$RES_DIR/"
+
+      - name: Verify custom Android app icons
+        run: |
+          RES_DIR="apps/web/android/app/src/main/res"
+          if [ -e "$RES_DIR/drawable-v24/ic_launcher_foreground.xml" ]; then
+            echo "ERROR: Conflicting template drawable-v24/ic_launcher_foreground.xml still exists."
+            exit 1
+          fi
+          if find "$RES_DIR" -path "*/mipmap-*/ic_launcher_foreground.png" | grep -q .; then
+            echo "ERROR: Conflicting template mipmap-*/ic_launcher_foreground.png still exists."
+            exit 1
+          fi
+          if ! grep -q "#1E1C19" "$RES_DIR/drawable/ic_launcher_foreground.xml"; then
+            echo "ERROR: Custom Journalink foreground icon (#1E1C19) not found in drawable/ic_launcher_foreground.xml."
+            exit 1
+          fi
+          echo "Verified custom Android launcher icons applied cleanly."
 
       - name: Decode Android signing keystore
         env:
