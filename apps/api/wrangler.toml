@@ -23,3 +23,6 @@ binding = "DB"
 database_name = "journalink-db"
 database_id = "e1e587a8-dcb1-40e9-99c2-5bd233e4c0c9"
 migrations_dir = "migrations"
+
+[triggers]
+crons = ["0 3 * * *"]

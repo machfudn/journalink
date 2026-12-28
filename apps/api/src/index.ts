@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './env.js';
+import { runDailyCleanup } from './lib/cleanup.js';
 import { strictCorsAndSecurity } from './middleware/security.js';
 import { authRoutes } from './routes/auth.js';
 import { syncRoutes } from './routes/sync.js';
@@ -26,4 +27,13 @@ app.onError((err, c) => {
   return c.json({ error: 'Terjadi kesalahan pada server' }, 500);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_event: ScheduledEvent, env: AppEnv['Bindings'], ctx: ExecutionContext) {
+    ctx.waitUntil(
+      runDailyCleanup(env.DB).then((stats) => {
+        console.log('[journalink-cleanup]', JSON.stringify(stats));
+      }),
+    );
+  },
+};

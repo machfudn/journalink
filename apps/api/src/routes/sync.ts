@@ -449,6 +449,24 @@ syncRoutes.get('/pull', async (c) => {
   const { cursor, limit } = parsed.data;
   const db = c.env.DB;
 
+  if (cursor > 0) {
+    const counter = await db
+      .prepare('SELECT purged_up_to_seq FROM sync_counters WHERE user_id = ?')
+      .bind(userId)
+      .first<{ purged_up_to_seq: number }>();
+    const purgedUpToSeq = counter?.purged_up_to_seq ?? 0;
+    if (cursor < purgedUpToSeq) {
+      return c.json({
+        journalEntries: [],
+        reminders: [],
+        conflictSnapshots: [],
+        nextCursor: 0,
+        hasMore: false,
+        resetRequired: true,
+      });
+    }
+  }
+
   const [journalsRes, remindersRes, conflictsRes] = await Promise.all([
     db
       .prepare('SELECT * FROM journal_entries WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?')
