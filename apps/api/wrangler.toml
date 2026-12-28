@@ -1,0 +1,25 @@
+name = "journalink-api"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# STRICT EXACT-MATCH ORIGIN ALLOWLIST (comma-separated, NO wildcard '*').
+# Capacitor Android (androidScheme: 'https') uses https://localhost.
+# For local dev origins, use .dev.vars (never commit dev origins to production).
+#
+# Opsi A - Custom subdomain satu induk (disarankan):
+#   ALLOWED_ORIGINS = "https://app.domainkamu.com,https://localhost,capacitor://localhost"
+#   COOKIE_SAME_SITE = "Lax"
+#
+# Opsi B - Domain bawaan Cloudflare (*.pages.dev & *.workers.dev):
+#   ALLOWED_ORIGINS = "https://journalink-web.pages.dev,https://localhost,capacitor://localhost"
+#   COOKIE_SAME_SITE = "None"
+ALLOWED_ORIGINS = "https://journalink-web.pages.dev,https://localhost,capacitor://localhost"
+COOKIE_SAME_SITE = "None"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "journalink-db"
+database_id = "e1e587a8-dcb1-40e9-99c2-5bd233e4c0c9"
+migrations_dir = "migrations"

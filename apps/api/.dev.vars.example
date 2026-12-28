@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local wrangler dev (never commit .dev.vars)
+JWT_SECRET=replace-with-a-random-32-plus-char-secret-for-local-dev
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,https://localhost,capacitor://localhost
+COOKIE_SAME_SITE=Lax
