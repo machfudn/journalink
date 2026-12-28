@@ -4,6 +4,10 @@ import { formatTime } from '../date.js';
 
 const firedIds = new Set<string>();
 
+export function resetFiredWebReminders(): void {
+  firedIds.clear();
+}
+
 export async function requestWebNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
   if (Capacitor.isNativePlatform() || typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';

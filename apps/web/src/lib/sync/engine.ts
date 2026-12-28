@@ -10,7 +10,8 @@ import {
   type Reminder,
 } from '@journalink/shared';
 import { getStorage, type StorageAdapter } from '../storage/index.js';
-import { rescheduleNativeReminders } from '../notify/native.js';
+import { cancelAllNativeReminders, rescheduleNativeReminders } from '../notify/native.js';
+import { resetFiredWebReminders } from '../notify/web.js';
 import { pullSyncApi, pushSyncApi, resolveConflictApi, SessionExpiredError } from './api.js';
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
@@ -313,6 +314,53 @@ export class SyncEngine {
     this.onDataUpdated?.();
   }
 
+  async clearAllUserData(): Promise<void> {
+    const storage = await this.requireStorage();
+    await storage.clearUserData();
+    await storage.setMeta('pullCursor', '0');
+    await storage.setMeta('lastSyncedAt', '');
+    await cancelAllNativeReminders();
+    resetFiredWebReminders();
+    await this.notifyPendingCount();
+  }
+
+  async clearSyncedUserDataOnly(): Promise<number> {
+    const storage = await this.requireStorage();
+    const pendingOutbox = await storage.getOutbox(1000);
+    const keepJournalIds = pendingOutbox
+      .filter((m) => m.entityType === 'journal')
+      .map((m) => m.payload.id);
+    const keepReminderIds = pendingOutbox
+      .filter((m) => m.entityType === 'reminder')
+      .map((m) => m.payload.id);
+    await storage.clearSyncedDataExcept(keepJournalIds, keepReminderIds);
+    await storage.setMeta('pullCursor', '0');
+    await storage.setMeta('lastSyncedAt', '');
+    resetFiredWebReminders();
+    const upcoming = await storage.getUpcomingActiveReminders();
+    if (upcoming.length > 0) {
+      await rescheduleNativeReminders(upcoming);
+    } else {
+      await cancelAllNativeReminders();
+    }
+    await this.notifyPendingCount();
+    return pendingOutbox.length;
+  }
+
+  async getLocalDataSummary(): Promise<{ journalCount: number; reminderCount: number; pendingCount: number }> {
+    const storage = await this.requireStorage();
+    const [journals, reminders, pendingCount] = await Promise.all([
+      storage.getAllActiveJournals(),
+      storage.getAllActiveReminders(),
+      storage.countOutbox(),
+    ]);
+    return {
+      journalCount: journals.length,
+      reminderCount: reminders.length,
+      pendingCount,
+    };
+  }
+
   private async notifyPendingCount(): Promise<void> {
     const storage = await this.requireStorage();
     const pendingCount = await storage.countOutbox();
@@ -375,12 +423,14 @@ export class SyncEngine {
     try {
       // 1. Push pending outbox in batches of 50
       while (true) {
+        if (!this.isAuthenticated) return;
         const batch = await storage.getOutbox(50);
         if (batch.length === 0) break;
         const pushRes = await pushSyncApi({
           deviceId: this.deviceId,
           mutations: batch,
         });
+        if (!this.isAuthenticated) return;
         await storage.removeOutbox(pushRes.ackedIds);
         for (const cf of pushRes.conflicts) {
           await storage.upsertConflict(cf);
@@ -394,7 +444,9 @@ export class SyncEngine {
       let didReset = false;
 
       while (hasMore) {
+        if (!this.isAuthenticated) return;
         const pullRes = await pullSyncApi(cursor, 200);
+        if (!this.isAuthenticated) return;
 
         if (pullRes.resetRequired && !didReset) {
           didReset = true;
@@ -452,6 +504,7 @@ export class SyncEngine {
         await storage.setMeta('pullCursor', String(cursor));
       }
 
+      if (!this.isAuthenticated) return;
       await storage.setMeta('hlcWallMs', String(this.hlcState.wallMs));
       const now = Date.now();
       await storage.setMeta('lastSyncedAt', String(now));

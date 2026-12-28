@@ -54,3 +54,17 @@ export async function rescheduleNativeReminders(reminders: Reminder[]): Promise<
     console.warn('[notify] Gagal menjadwalkan notifikasi lokal:', err);
   }
 }
+
+export async function cancelAllNativeReminders(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    const pending = await LocalNotifications.getPending();
+    if (pending.notifications.length > 0) {
+      await LocalNotifications.cancel({
+        notifications: pending.notifications.map((n) => ({ id: n.id })),
+      });
+    }
+  } catch (err) {
+    console.warn('[notify] Gagal membatalkan notifikasi lokal:', err);
+  }
+}
