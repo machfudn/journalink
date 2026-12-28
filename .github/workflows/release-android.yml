@@ -50,6 +50,9 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Apply custom Android app icons
+        run: cp -r apps/web/resources/android/res/. apps/web/android/app/src/main/res/
+
       - name: Decode Android signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
