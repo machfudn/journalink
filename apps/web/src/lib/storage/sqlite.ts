@@ -157,7 +157,7 @@ export class SqliteStorage implements StorageAdapter {
 
   async getJournalByDate(localDate: string): Promise<JournalEntry | null> {
     const res = await this.getDb().query(
-      'SELECT * FROM journals WHERE local_date = ? AND deleted_at IS NULL LIMIT 1',
+      'SELECT * FROM journals WHERE local_date = ? AND deleted_at IS NULL ORDER BY updated_hlc DESC, server_seq DESC, id DESC LIMIT 1',
       [localDate],
     );
     const row = res.values?.[0];

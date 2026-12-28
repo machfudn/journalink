@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { ConflictSnapshot, JournalEntry, OutboxMutation, Reminder } from '@journalink/shared';
+import { compareHlc, type ConflictSnapshot, type JournalEntry, type OutboxMutation, type Reminder } from '@journalink/shared';
 import type { StorageAdapter } from './adapter.js';
 
 interface JournalinkDB extends DBSchema {
@@ -77,7 +77,15 @@ export class IndexedDbStorage implements StorageAdapter {
 
   async getJournalByDate(localDate: string): Promise<JournalEntry | null> {
     const all = await this.getDb().getAllFromIndex('journals', 'by_date', localDate);
-    return all.find((j) => j.deletedAt === null) ?? null;
+    const active = all.filter((j) => j.deletedAt === null);
+    if (active.length === 0) return null;
+    active.sort(
+      (a, b) =>
+        compareHlc(b.updatedHlc, a.updatedHlc) ||
+        b.serverSeq - a.serverSeq ||
+        b.id.localeCompare(a.id),
+    );
+    return active[0] ?? null;
   }
 
   async getJournalsByIds(ids: string[]): Promise<JournalEntry[]> {
