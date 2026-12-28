@@ -21,12 +21,11 @@
   import { MOOD_OPTIONS, getMoodLabel } from '../lib/moods.js';
   import {
     MONTH_NAMES_SHORT_ID,
-    extractTagCounts,
+    buildSearchIndex,
     formatMonthYearFilterLabel,
-    getRecentItems,
     hasActiveSearch,
     parseSearchQuery,
-    searchItems,
+    searchIndexedItems,
     type SearchFilters,
     type SearchResultItem,
     type SearchTypeFilter,
@@ -36,16 +35,23 @@
     journals: JournalEntry[];
     reminders: Reminder[];
     today: string;
+    isLoading?: boolean;
     onSelect: (item: SearchResultItem) => void;
     onClose: () => void;
   }
 
-  let { journals, reminders, today, onSelect, onClose }: Props = $props();
+  let { journals, reminders, today, isLoading = false, onSelect, onClose }: Props = $props();
+
+  const VISIBLE_STEP = 50;
 
   let inputEl = $state<HTMLInputElement | null>(null);
   let resultsContainerEl = $state<HTMLDivElement | null>(null);
 
   let query = $state('');
+  let debouncedQuery = $state('');
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let visibleLimit = $state(VISIBLE_STEP);
+
   let typeFilter = $state<SearchTypeFilter>('all');
   let moodFilter = $state<Mood | null>(null);
   let tagFilter = $state<string | null>(null);
@@ -66,28 +72,53 @@
     year: yearFilter,
   });
 
-  const isSearching = $derived(hasActiveSearch(query, filters));
-  const parsed = $derived(parseSearchQuery(query));
-  const availableTags = $derived(extractTagCounts(journals));
+  const searchIndex = $derived(buildSearchIndex(journals, reminders));
+  const isSearching = $derived(hasActiveSearch(debouncedQuery, filters));
+  const parsed = $derived(parseSearchQuery(debouncedQuery));
+  const availableTags = $derived(searchIndex.tags);
 
   const availableYears = $derived.by(() => {
-    const set = new Set<number>([currentYear]);
-    for (const j of journals) {
-      const y = Number(j.localDate.slice(0, 4));
-      if (Number.isFinite(y)) set.add(y);
-    }
-    for (const r of reminders) {
-      const y = Number(r.localDate.slice(0, 4));
-      if (Number.isFinite(y)) set.add(y);
-    }
+    const set = new Set<number>([currentYear, ...searchIndex.years]);
     return Array.from(set).sort((a, b) => b - a);
   });
 
-  const displayedItems = $derived(
-    isSearching ? searchItems(journals, reminders, query, filters) : getRecentItems(journals, reminders, 5),
+  const searchOutput = $derived(
+    isSearching
+      ? searchIndexedItems(searchIndex, debouncedQuery, filters, visibleLimit)
+      : { items: searchIndex.recent, total: searchIndex.recent.length },
   );
 
+  const displayedItems = $derived(searchOutput.items);
+  const totalResults = $derived(searchOutput.total);
+
   const monthYearLabel = $derived(formatMonthYearFilterLabel(monthFilter, yearFilter));
+
+  $effect(() => {
+    const next = query;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    if (!next.trim()) {
+      debouncedQuery = '';
+      visibleLimit = VISIBLE_STEP;
+      return;
+    }
+    debounceTimer = setTimeout(() => {
+      debouncedQuery = next;
+      visibleLimit = VISIBLE_STEP;
+      activeIndex = 0;
+    }, 120);
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+    };
+  });
+
+  $effect(() => {
+    typeFilter;
+    moodFilter;
+    tagFilter;
+    monthFilter;
+    yearFilter;
+    visibleLimit = VISIBLE_STEP;
+  });
 
   $effect(() => {
     displayedItems.length;
@@ -104,6 +135,8 @@
 
   function resetAll() {
     query = '';
+    debouncedQuery = '';
+    visibleLimit = VISIBLE_STEP;
     typeFilter = 'all';
     moodFilter = null;
     tagFilter = null;
@@ -535,8 +568,10 @@
 
       <div class="mb-2 flex items-center justify-between px-1">
         <p class="text-[11px] font-semibold uppercase tracking-wider" style="color: var(--ink-muted);">
-          {#if isSearching}
-            Hasil Pencarian ({displayedItems.length})
+          {#if isLoading}
+            Memuat data pencarian…
+          {:else if isSearching}
+            Hasil Pencarian ({totalResults})
           {:else}
             Terbaru
           {/if}
@@ -655,6 +690,18 @@
             </li>
           {/each}
         </ul>
+        {#if isSearching && totalResults > displayedItems.length}
+          <div class="mt-3 flex justify-center">
+            <button
+              type="button"
+              onclick={() => (visibleLimit += VISIBLE_STEP)}
+              class="focus-ring rounded-full border px-4 py-1.5 text-xs font-medium cursor-pointer"
+              style="border-color: var(--border-hairline); background: var(--bg-subtle); color: var(--ink-primary);"
+            >
+              Muat lebih banyak (sisa {totalResults - displayedItems.length})
+            </button>
+          </div>
+        {/if}
       {/if}
     </div>
 

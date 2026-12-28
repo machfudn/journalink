@@ -129,6 +129,43 @@ export interface ActivityIndex {
   byYear: Record<number, MonthActivity>;
 }
 
+export interface IndexedJournalItem {
+  entry: JournalEntry;
+  year: number;
+  month: number;
+  day: number;
+  displayTitle: string;
+  titleLower: string;
+  bodyLower: string;
+  plainBody: string;
+  tagsLower: string[];
+  haystack: string;
+}
+
+export interface IndexedReminderItem {
+  entry: Reminder;
+  year: number;
+  month: number;
+  day: number;
+  titleLower: string;
+  notesLower: string;
+  plainNotes: string;
+  haystack: string;
+}
+
+export interface SearchIndex {
+  journals: IndexedJournalItem[];
+  reminders: IndexedReminderItem[];
+  tags: TagCount[];
+  years: number[];
+  recent: SearchResultItem[];
+}
+
+export interface PaginatedSearchResult {
+  items: SearchResultItem[];
+  total: number;
+}
+
 function normalize(value: string): string {
   return value.trim().toLowerCase();
 }
@@ -255,8 +292,7 @@ export function parseSearchQuery(rawQuery: string): ParsedQuery {
   return result;
 }
 
-export function buildSnippet(text: string, terms: string[], maxLen = 110): string {
-  const cleaned = stripMarkdown(text);
+function buildSnippetFromPlain(cleaned: string, terms: string[], maxLen = 110): string {
   if (!cleaned) return '';
   if (cleaned.length <= maxLen) return cleaned;
 
@@ -281,6 +317,10 @@ export function buildSnippet(text: string, terms: string[], maxLen = 110): strin
   return `${prefix}${cleaned.slice(start, end).trim()}${suffix}`;
 }
 
+export function buildSnippet(text: string, terms: string[], maxLen = 110): string {
+  return buildSnippetFromPlain(stripMarkdown(text), terms, maxLen);
+}
+
 export function hasActiveSearch(query: string, filters: SearchFilters): boolean {
   return Boolean(
     query.trim() ||
@@ -299,6 +339,301 @@ function getDateParts(localDate: string): { year: number; month: number; day: nu
     month: dt.getMonth(),
     day: dt.getDate(),
   };
+}
+
+export function buildSearchIndex(
+  journals: JournalEntry[],
+  reminders: Reminder[],
+): SearchIndex {
+  const indexedJournals: IndexedJournalItem[] = [];
+  const indexedReminders: IndexedReminderItem[] = [];
+  const tagMap = new Map<string, { display: string; count: number }>();
+  const yearSet = new Set<number>();
+
+  for (const j of journals) {
+    if (j.deletedAt !== null) continue;
+    const { year, month, day } = getDateParts(j.localDate);
+    if (Number.isFinite(year)) yearSet.add(year);
+
+    const displayTitle = j.title.trim() || 'Jurnal tanpa judul';
+    const titleLower = j.title.toLowerCase();
+    const bodyLower = j.body.toLowerCase();
+    const plainBody = stripMarkdown(j.body);
+    const tagsLower: string[] = [];
+    for (const raw of j.tags ?? []) {
+      const display = raw.trim();
+      if (!display) continue;
+      const key = display.toLowerCase();
+      tagsLower.push(key);
+      const prev = tagMap.get(key);
+      if (prev) prev.count += 1;
+      else tagMap.set(key, { display, count: 1 });
+    }
+    const dateLabel = formatLongDateId(j.localDate).toLowerCase();
+    const moodLabel = j.mood ? MOOD_OPTIONS.find((m) => m.key === j.mood)?.label.toLowerCase() ?? '' : '';
+    const haystack = `${titleLower} ${bodyLower} ${tagsLower.join(' ')} ${moodLabel} ${dateLabel} ${j.localDate}`;
+
+    indexedJournals.push({
+      entry: j,
+      year,
+      month,
+      day,
+      displayTitle,
+      titleLower,
+      bodyLower,
+      plainBody,
+      tagsLower,
+      haystack,
+    });
+  }
+
+  for (const r of reminders) {
+    if (r.deletedAt !== null) continue;
+    const { year, month, day } = getDateParts(r.localDate);
+    if (Number.isFinite(year)) yearSet.add(year);
+
+    const titleLower = r.title.toLowerCase();
+    const notesLower = r.notes.toLowerCase();
+    const plainNotes = stripMarkdown(r.notes);
+    const dateLabel = formatLongDateId(r.localDate).toLowerCase();
+    const statusLabel = r.completedAt ? 'selesai' : 'aktif belum';
+    const haystack = `${titleLower} ${notesLower} ${r.dueTime} ${statusLabel} ${dateLabel} ${r.localDate}`;
+
+    indexedReminders.push({
+      entry: r,
+      year,
+      month,
+      day,
+      titleLower,
+      notesLower,
+      plainNotes,
+      haystack,
+    });
+  }
+
+  const tags = Array.from(tagMap.values())
+    .map((v) => ({ tag: v.display, count: v.count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+
+  const years = Array.from(yearSet).sort((a, b) => b - a);
+
+  const recentCandidates: Array<{
+    sortDate: string;
+    sortKey: number;
+    kind: 'journal' | 'reminder';
+    j?: IndexedJournalItem;
+    r?: IndexedReminderItem;
+  }> = [];
+
+  for (const j of indexedJournals) {
+    recentCandidates.push({ sortDate: j.entry.localDate, sortKey: j.entry.createdAt, kind: 'journal', j });
+  }
+  for (const r of indexedReminders) {
+    recentCandidates.push({ sortDate: r.entry.localDate, sortKey: r.entry.createdAt, kind: 'reminder', r });
+  }
+  recentCandidates.sort((a, b) => b.sortDate.localeCompare(a.sortDate) || b.sortKey - a.sortKey);
+
+  const recent: SearchResultItem[] = recentCandidates.slice(0, 5).map((item) => {
+    if (item.kind === 'journal' && item.j) {
+      const e = item.j.entry;
+      return {
+        id: e.id,
+        type: 'journal',
+        localDate: e.localDate,
+        title: item.j.displayTitle,
+        snippet: buildSnippetFromPlain(item.j.plainBody, [], 92),
+        mood: e.mood,
+        tags: e.tags,
+        dueTime: null,
+        completedAt: null,
+        updatedKey: e.createdAt,
+        score: 0,
+      };
+    }
+    const e = item.r!.entry;
+    return {
+      id: e.id,
+      type: 'reminder',
+      localDate: e.localDate,
+      title: e.title,
+      snippet: buildSnippetFromPlain(item.r!.plainNotes, [], 92),
+      mood: null,
+      tags: [],
+      dueTime: e.dueTime,
+      completedAt: e.completedAt,
+      updatedKey: e.createdAt,
+      score: 0,
+    };
+  });
+
+  return {
+    journals: indexedJournals,
+    reminders: indexedReminders,
+    tags,
+    years,
+    recent,
+  };
+}
+
+export function searchIndexedItems(
+  index: SearchIndex,
+  query: string,
+  filters: SearchFilters,
+  limit?: number,
+): PaginatedSearchResult {
+  const parsed = parseSearchQuery(query);
+  const activeType: SearchTypeFilter = filters.type !== 'all' ? filters.type : parsed.typeHint ?? 'all';
+  const normalizedTagFilter = filters.tag !== null ? normalize(filters.tag) : null;
+
+  type ScoredCandidate = {
+    score: number;
+    localDate: string;
+    dueTime: string;
+    kind: 'journal' | 'reminder';
+    j?: IndexedJournalItem;
+    r?: IndexedReminderItem;
+  };
+  const candidates: ScoredCandidate[] = [];
+
+  if (activeType === 'all' || activeType === 'journal') {
+    for (const item of index.journals) {
+      const j = item.entry;
+      if (filters.year !== null && item.year !== filters.year) continue;
+      if (filters.month !== null && item.month !== filters.month) continue;
+      if (filters.mood !== null && j.mood !== filters.mood) continue;
+      if (normalizedTagFilter !== null && !item.tagsLower.some((t) => t === normalizedTagFilter)) continue;
+
+      if (parsed.exactDate && j.localDate !== parsed.exactDate) continue;
+      if (!parsed.exactDate) {
+        if (parsed.year !== null && item.year !== parsed.year) continue;
+        if (parsed.month !== null && item.month !== parsed.month) continue;
+        if (parsed.day !== null && item.day !== parsed.day) continue;
+      }
+      if (parsed.completedHint !== null) continue;
+      if (parsed.moods.length > 0 && (!j.mood || !parsed.moods.includes(j.mood))) continue;
+
+      if (parsed.tags.length > 0) {
+        const allTagsMatch = parsed.tags.every((qt) => item.tagsLower.some((t) => t.includes(qt)));
+        if (!allTagsMatch) continue;
+      }
+
+      let score = 10;
+      let textMatched = true;
+      for (const term of parsed.textTerms) {
+        if (!item.haystack.includes(term)) {
+          textMatched = false;
+          break;
+        }
+        if (item.titleLower.includes(term)) score += 12;
+        else if (item.tagsLower.some((t) => t.includes(term))) score += 10;
+        else if (item.bodyLower.includes(term)) score += 5;
+        else score += 3;
+      }
+      if (!textMatched) continue;
+
+      if (parsed.exactDate) score += 20;
+      if (parsed.tags.length > 0) score += 10;
+      if (parsed.moods.length > 0) score += 8;
+
+      candidates.push({
+        score,
+        localDate: j.localDate,
+        dueTime: '',
+        kind: 'journal',
+        j: item,
+      });
+    }
+  }
+
+  if (activeType === 'all' || activeType === 'reminder') {
+    for (const item of index.reminders) {
+      const r = item.entry;
+      if (filters.mood !== null || filters.tag !== null) continue;
+      if (parsed.moods.length > 0 || parsed.tags.length > 0) continue;
+
+      if (filters.year !== null && item.year !== filters.year) continue;
+      if (filters.month !== null && item.month !== filters.month) continue;
+
+      if (parsed.exactDate && r.localDate !== parsed.exactDate) continue;
+      if (!parsed.exactDate) {
+        if (parsed.year !== null && item.year !== parsed.year) continue;
+        if (parsed.month !== null && item.month !== parsed.month) continue;
+        if (parsed.day !== null && item.day !== parsed.day) continue;
+      }
+
+      if (parsed.completedHint === true && r.completedAt === null) continue;
+      if (parsed.completedHint === false && r.completedAt !== null) continue;
+
+      let score = 9;
+      let textMatched = true;
+      for (const term of parsed.textTerms) {
+        if (!item.haystack.includes(term)) {
+          textMatched = false;
+          break;
+        }
+        if (item.titleLower.includes(term)) score += 12;
+        else if (item.notesLower.includes(term)) score += 6;
+        else score += 3;
+      }
+      if (!textMatched) continue;
+
+      if (parsed.exactDate) score += 20;
+      if (parsed.typeHint === 'reminder') score += 8;
+
+      candidates.push({
+        score,
+        localDate: r.localDate,
+        dueTime: r.dueTime,
+        kind: 'reminder',
+        r: item,
+      });
+    }
+  }
+
+  candidates.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.localDate.localeCompare(a.localDate) ||
+      b.dueTime.localeCompare(a.dueTime),
+  );
+
+  const total = candidates.length;
+  const sliced = typeof limit === 'number' && limit > 0 ? candidates.slice(0, limit) : candidates;
+
+  const items: SearchResultItem[] = sliced.map((c) => {
+    if (c.kind === 'journal' && c.j) {
+      const j = c.j.entry;
+      return {
+        id: j.id,
+        type: 'journal',
+        localDate: j.localDate,
+        title: c.j.displayTitle,
+        snippet: buildSnippetFromPlain(c.j.plainBody, parsed.textTerms),
+        mood: j.mood,
+        tags: j.tags,
+        dueTime: null,
+        completedAt: null,
+        updatedKey: j.createdAt,
+        score: c.score,
+      };
+    }
+    const r = c.r!.entry;
+    return {
+      id: r.id,
+      type: 'reminder',
+      localDate: r.localDate,
+      title: r.title,
+      snippet: buildSnippetFromPlain(c.r!.plainNotes, parsed.textTerms),
+      mood: null,
+      tags: [],
+      dueTime: r.dueTime,
+      completedAt: r.completedAt,
+      updatedKey: r.createdAt,
+      score: c.score,
+    };
+  });
+
+  return { items, total };
 }
 
 export function searchItems(
