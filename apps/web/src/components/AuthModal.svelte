@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { X } from 'lucide-svelte';
+  import { Eye, EyeOff, X } from 'lucide-svelte';
 
   interface Props {
     onLogin: (email: string, password: string) => Promise<void>;
@@ -13,8 +13,15 @@
   let email = $state('');
   let password = $state('');
   let displayName = $state('');
+  let showPassword = $state(false);
   let loading = $state(false);
   let error = $state('');
+
+  function switchMode(nextMode: 'login' | 'register') {
+    mode = nextMode;
+    error = '';
+    showPassword = false;
+  }
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
@@ -79,16 +86,32 @@
       </div>
       <div>
         <label for="password" class="mb-1 block text-xs font-medium" style="color: var(--ink-secondary);">Password</label>
-        <input
-          id="password"
-          type="password"
-          bind:value={password}
-          required
-          minlength={mode === 'register' ? 8 : 1}
-          autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
-          class="w-full rounded-xl border px-3 py-2 text-sm outline-none"
-          style="border-color: var(--border-hairline); background: var(--bg-canvas); color: var(--ink-primary);"
-        />
+        <div class="relative">
+          <input
+            id="password"
+            type={showPassword ? 'text' : 'password'}
+            bind:value={password}
+            required
+            minlength={mode === 'register' ? 8 : 1}
+            autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
+            class="w-full rounded-xl border py-2 pl-3 pr-10 text-sm outline-none"
+            style="border-color: var(--border-hairline); background: var(--bg-canvas); color: var(--ink-primary);"
+          />
+          <button
+            type="button"
+            onclick={() => (showPassword = !showPassword)}
+            class="absolute inset-y-0 right-0 flex items-center px-3 cursor-pointer"
+            style="color: var(--ink-muted);"
+            aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+            aria-pressed={showPassword}
+          >
+            {#if showPassword}
+              <EyeOff class="h-4 w-4" />
+            {:else}
+              <Eye class="h-4 w-4" />
+            {/if}
+          </button>
+        </div>
       </div>
 
       {#if error}
@@ -110,12 +133,12 @@
     <div class="mt-4 text-center text-xs" style="color: var(--ink-muted);">
       {#if mode === 'login'}
         Belum punya akun?
-        <button type="button" onclick={() => { mode = 'register'; error = ''; }} class="font-medium underline cursor-pointer" style="color: var(--ink-primary);">
+        <button type="button" onclick={() => switchMode('register')} class="font-medium underline cursor-pointer" style="color: var(--ink-primary);">
           Daftar
         </button>
       {:else}
         Sudah punya akun?
-        <button type="button" onclick={() => { mode = 'login'; error = ''; }} class="font-medium underline cursor-pointer" style="color: var(--ink-primary);">
+        <button type="button" onclick={() => switchMode('login')} class="font-medium underline cursor-pointer" style="color: var(--ink-primary);">
           Masuk
         </button>
       {/if}
