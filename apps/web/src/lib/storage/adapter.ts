@@ -16,6 +16,7 @@ export interface StorageAdapter {
   // Reminders
   getRemindersByDate(localDate: string): Promise<Reminder[]>;
   getRemindersInRange(startDate: string, endDate: string): Promise<Reminder[]>;
+  getAllActiveReminders(): Promise<Reminder[]>;
   getUpcomingActiveReminders(): Promise<Reminder[]>;
   upsertReminder(reminder: Reminder): Promise<void>;
 

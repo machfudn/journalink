@@ -209,6 +209,13 @@ export class SqliteStorage implements StorageAdapter {
     return (res.values ?? []).map((r) => this.mapReminder(r));
   }
 
+  async getAllActiveReminders(): Promise<Reminder[]> {
+    const res = await this.getDb().query(
+      'SELECT * FROM reminders WHERE deleted_at IS NULL ORDER BY local_date DESC, due_time ASC',
+    );
+    return (res.values ?? []).map((r) => this.mapReminder(r));
+  }
+
   async getUpcomingActiveReminders(): Promise<Reminder[]> {
     const res = await this.getDb().query(
       'SELECT * FROM reminders WHERE deleted_at IS NULL AND completed_at IS NULL',

@@ -100,6 +100,13 @@ export class IndexedDbStorage implements StorageAdapter {
     return all.filter((r) => r.deletedAt === null);
   }
 
+  async getAllActiveReminders(): Promise<Reminder[]> {
+    const all = await this.getDb().getAll('reminders');
+    return all
+      .filter((r) => r.deletedAt === null)
+      .sort((a, b) => b.localDate.localeCompare(a.localDate) || a.dueTime.localeCompare(b.dueTime));
+  }
+
   async getUpcomingActiveReminders(): Promise<Reminder[]> {
     const all = await this.getDb().getAll('reminders');
     return all.filter((r) => r.deletedAt === null && r.completedAt === null);
