@@ -47,6 +47,60 @@ export function formatLongDateId(dateStr: string): string {
   }).format(dt);
 }
 
+/**
+ * Formats an internal ISO local date (YYYY-MM-DD) for display (DD-MM-YYYY).
+ */
+export function formatDisplayDate(dateStr: string): string {
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  const [y, m, d] = parts;
+  return `${d}-${m}-${y}`;
+}
+
+export function getSystemLocale(): string {
+  if (typeof navigator !== 'undefined' && navigator.language) {
+    return navigator.language;
+  }
+  return Intl.DateTimeFormat().resolvedOptions().locale;
+}
+
+export function uses12HourClock(locale = getSystemLocale()): boolean {
+  const dtf = new Intl.DateTimeFormat(locale, { hour: 'numeric' });
+  const hourCycle = dtf.resolvedOptions().hourCycle;
+  if (hourCycle === 'h11' || hourCycle === 'h12') return true;
+  if (hourCycle === 'h23' || hourCycle === 'h24') return false;
+  return dtf.formatToParts(new Date(2026, 0, 1, 13, 0)).some((p) => p.type === 'dayPeriod');
+}
+
+export function formatTime(time24: string, locale = getSystemLocale()): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time24.trim());
+  if (!match) return time24;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return time24;
+  if (!uses12HourClock(locale)) {
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+  return new Intl.DateTimeFormat(locale, {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date(2026, 0, 1, h, m));
+}
+
+export function formatDateTime(
+  timestamp: number | string | Date,
+  locale = getSystemLocale(),
+): string {
+  const dt = timestamp instanceof Date ? timestamp : new Date(timestamp);
+  if (Number.isNaN(dt.getTime())) return '';
+  return new Intl.DateTimeFormat('id-ID', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+    hour12: uses12HourClock(locale),
+  }).format(dt);
+}
+
 export interface CalendarCell {
   dateStr: string;
   day: number;

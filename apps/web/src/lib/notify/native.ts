@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import type { Reminder } from '@journalink/shared';
+import { formatTime } from '../date.js';
 
 function hashIdToInt(id: string): number {
   let hash = 0;
@@ -41,7 +42,7 @@ export async function rescheduleNativeReminders(reminders: Reminder[]): Promise<
       .map(({ reminder, at }) => ({
         id: hashIdToInt(reminder.id),
         title: reminder.title,
-        body: reminder.notes || `Pengingat Journalink (${reminder.dueTime})`,
+        body: reminder.notes || `Pengingat Journalink (${formatTime(reminder.dueTime)})`,
         schedule: { at, allowWhileIdle: true },
         extra: { reminderId: reminder.id, localDate: reminder.localDate },
       }));

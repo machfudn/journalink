@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import type { Reminder } from '@journalink/shared';
+import { formatTime } from '../date.js';
 
 const firedIds = new Set<string>();
 
@@ -32,7 +33,7 @@ export function checkDueWebReminders(
         Notification.permission === 'granted'
       ) {
         new Notification(r.title, {
-          body: r.notes || `Pengingat pukul ${r.dueTime}`,
+          body: r.notes || `Pengingat pukul ${formatTime(r.dueTime)}`,
         });
       }
     }
