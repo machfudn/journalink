@@ -1,0 +1,124 @@
+<script lang="ts">
+  import { X } from 'lucide-svelte';
+
+  interface Props {
+    onLogin: (email: string, password: string) => Promise<void>;
+    onRegister: (email: string, password: string, displayName: string) => Promise<void>;
+    onClose: () => void;
+  }
+
+  let { onLogin, onRegister, onClose }: Props = $props();
+
+  let mode = $state<'login' | 'register'>('login');
+  let email = $state('');
+  let password = $state('');
+  let displayName = $state('');
+  let loading = $state(false);
+  let error = $state('');
+
+  async function handleSubmit(e: SubmitEvent) {
+    e.preventDefault();
+    error = '';
+    loading = true;
+    try {
+      if (mode === 'login') {
+        await onLogin(email, password);
+      } else {
+        await onRegister(email, password, displayName);
+      }
+      onClose();
+    } catch (err) {
+      error = err instanceof Error ? err.message : 'Terjadi kesalahan';
+    } finally {
+      loading = false;
+    }
+  }
+</script>
+
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+  <div class="paper-card w-full max-w-md rounded-2xl p-6">
+    <div class="mb-5 flex items-center justify-between">
+      <div>
+        <h2 class="font-serif-editorial text-2xl font-medium" style="color: var(--ink-primary);">
+          {mode === 'login' ? 'Masuk ke Journalink' : 'Buat Akun Journalink'}
+        </h2>
+        <p class="mt-0.5 text-xs" style="color: var(--ink-muted);">
+          Sinkronkan catatan harian offline-first antara Web & Android.
+        </p>
+      </div>
+      <button type="button" onclick={onClose} class="p-1 cursor-pointer" style="color: var(--ink-muted);" aria-label="Tutup">
+        <X class="h-5 w-5" />
+      </button>
+    </div>
+
+    <form onsubmit={handleSubmit} class="space-y-3.5">
+      {#if mode === 'register'}
+        <div>
+          <label for="displayName" class="mb-1 block text-xs font-medium" style="color: var(--ink-secondary);">Nama</label>
+          <input
+            id="displayName"
+            type="text"
+            bind:value={displayName}
+            required
+            class="w-full rounded-xl border px-3 py-2 text-sm outline-none"
+            style="border-color: var(--border-hairline); background: var(--bg-canvas); color: var(--ink-primary);"
+          />
+        </div>
+      {/if}
+      <div>
+        <label for="email" class="mb-1 block text-xs font-medium" style="color: var(--ink-secondary);">Email</label>
+        <input
+          id="email"
+          type="email"
+          bind:value={email}
+          required
+          autocomplete="email"
+          class="w-full rounded-xl border px-3 py-2 text-sm outline-none"
+          style="border-color: var(--border-hairline); background: var(--bg-canvas); color: var(--ink-primary);"
+        />
+      </div>
+      <div>
+        <label for="password" class="mb-1 block text-xs font-medium" style="color: var(--ink-secondary);">Password</label>
+        <input
+          id="password"
+          type="password"
+          bind:value={password}
+          required
+          minlength={mode === 'register' ? 8 : 1}
+          autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
+          class="w-full rounded-xl border px-3 py-2 text-sm outline-none"
+          style="border-color: var(--border-hairline); background: var(--bg-canvas); color: var(--ink-primary);"
+        />
+      </div>
+
+      {#if error}
+        <p class="rounded-lg px-3 py-2 text-xs" style="background: var(--accent-terracotta-soft); color: var(--accent-terracotta);">
+          {error}
+        </p>
+      {/if}
+
+      <button
+        type="submit"
+        disabled={loading}
+        class="w-full rounded-xl py-2.5 text-sm font-medium cursor-pointer disabled:opacity-60"
+        style="background: var(--ink-primary); color: var(--bg-surface);"
+      >
+        {loading ? 'Memproses…' : mode === 'login' ? 'Masuk' : 'Daftar'}
+      </button>
+    </form>
+
+    <div class="mt-4 text-center text-xs" style="color: var(--ink-muted);">
+      {#if mode === 'login'}
+        Belum punya akun?
+        <button type="button" onclick={() => { mode = 'register'; error = ''; }} class="font-medium underline cursor-pointer" style="color: var(--ink-primary);">
+          Daftar
+        </button>
+      {:else}
+        Sudah punya akun?
+        <button type="button" onclick={() => { mode = 'login'; error = ''; }} class="font-medium underline cursor-pointer" style="color: var(--ink-primary);">
+          Masuk
+        </button>
+      {/if}
+    </div>
+  </div>
+</div>

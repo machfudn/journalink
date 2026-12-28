@@ -1,0 +1,521 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { App as CapApp } from '@capacitor/app';
+  import { Network } from '@capacitor/network';
+  import { Capacitor } from '@capacitor/core';
+  import type { AuthUser, ConflictSnapshot, JournalEntry, Mood, Reminder } from '@journalink/shared';
+  import {
+    AlertTriangle,
+    Bell,
+    BookOpen,
+    Calendar as CalendarIcon,
+    ChevronLeft,
+    ChevronRight,
+    LogOut,
+    Moon,
+    Sun,
+  } from 'lucide-svelte';
+  import {
+    MONTH_NAMES_ID,
+    addDays,
+    formatLongDateId,
+    parseLocalDate,
+    toLocalDateStr,
+    todayStr,
+  } from './lib/date.js';
+  import { getStorage, type StorageAdapter } from './lib/storage/index.js';
+  import { syncEngine, type SyncStatus } from './lib/sync/engine.js';
+  import { fetchMeApi, loginApi, logoutApi, registerApi, tryRefreshSession } from './lib/sync/api.js';
+  import { checkDueWebReminders, requestWebNotificationPermission } from './lib/notify/web.js';
+  import SyncStatusPill from './components/SyncStatusPill.svelte';
+  import MonthGrid from './components/MonthGrid.svelte';
+  import WeekStrip from './components/WeekStrip.svelte';
+  import JournalEditor from './components/JournalEditor.svelte';
+  import ReminderList from './components/ReminderList.svelte';
+  import ConflictDrawer from './components/ConflictDrawer.svelte';
+  import AuthModal from './components/AuthModal.svelte';
+
+  const today = todayStr();
+  let storage = $state<StorageAdapter | null>(null);
+  let user = $state<AuthUser | null>(null);
+
+  let selectedDate = $state(today);
+  let viewYear = $state(parseLocalDate(today).getFullYear());
+  let viewMonth = $state(parseLocalDate(today).getMonth());
+
+  let theme = $state<'light' | 'dark'>('light');
+  let showAuthModal = $state(false);
+  let showConflictDrawer = $state(false);
+  let showMobileMonth = $state(false);
+
+  let syncStatus = $state<SyncStatus>('idle');
+  let pendingCount = $state(0);
+  let syncError = $state<string | undefined>(undefined);
+
+  let currentJournal = $state<JournalEntry | null>(null);
+  let currentReminders = $state<Reminder[]>([]);
+  let monthIndicators = $state<Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }>>({});
+  let conflicts = $state<ConflictSnapshot[]>([]);
+  let activeToast = $state<{ title: string; body: string } | null>(null);
+
+  const activeUserId = $derived(user?.id ?? 'local');
+
+  function applyTheme(next: 'light' | 'dark') {
+    theme = next;
+    document.documentElement.setAttribute('data-theme', next);
+    void storage?.setMeta('theme', next);
+  }
+
+  async function refreshCalendarData() {
+    if (!storage) return;
+    const monthStart = toLocalDateStr(new Date(viewYear, viewMonth, 1 - 7));
+    const monthEnd = toLocalDateStr(new Date(viewYear, viewMonth + 1, 14));
+
+    const [journals, reminders, unresolved, journalToday, remindersToday, outboxCount] = await Promise.all([
+      storage.getJournalsInRange(monthStart, monthEnd),
+      storage.getRemindersInRange(monthStart, monthEnd),
+      storage.getUnresolvedConflicts(),
+      storage.getJournalByDate(selectedDate),
+      storage.getRemindersByDate(selectedDate),
+      storage.countOutbox(),
+    ]);
+
+    const map: Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }> = {};
+    for (const j of journals) {
+      map[j.localDate] = { hasJournal: true, reminderCount: 0, hasConflict: false };
+    }
+    for (const r of reminders) {
+      const prev = map[r.localDate] ?? { hasJournal: false, reminderCount: 0, hasConflict: false };
+      prev.reminderCount += 1;
+      map[r.localDate] = prev;
+    }
+    for (const c of unresolved) {
+      const prev = map[c.localDate] ?? { hasJournal: false, reminderCount: 0, hasConflict: false };
+      prev.hasConflict = true;
+      map[c.localDate] = prev;
+    }
+
+    monthIndicators = map;
+    conflicts = unresolved;
+    currentJournal = journalToday;
+    currentReminders = remindersToday;
+    pendingCount = outboxCount;
+  }
+
+  async function selectDate(dateStr: string) {
+    selectedDate = dateStr;
+    const dt = parseLocalDate(dateStr);
+    if (dt.getFullYear() !== viewYear || dt.getMonth() !== viewMonth) {
+      viewYear = dt.getFullYear();
+      viewMonth = dt.getMonth();
+    }
+    await refreshCalendarData();
+  }
+
+  function shiftMonth(delta: number) {
+    const dt = new Date(viewYear, viewMonth + delta, 1);
+    viewYear = dt.getFullYear();
+    viewMonth = dt.getMonth();
+    void refreshCalendarData();
+  }
+
+  async function handleSaveJournal(data: { title: string; body: string; mood: Mood | null; tags: string[] }) {
+    await syncEngine.saveJournal({
+      userId: activeUserId,
+      localDate: selectedDate,
+      ...data,
+    });
+    await refreshCalendarData();
+  }
+
+  async function handleDeleteJournal(entry: JournalEntry) {
+    await syncEngine.deleteJournal(entry);
+    await refreshCalendarData();
+  }
+
+  async function handleAddReminder(data: { title: string; dueTime: string; notes: string }) {
+    await syncEngine.saveReminder({
+      userId: activeUserId,
+      localDate: selectedDate,
+      title: data.title,
+      dueTime: data.dueTime,
+      notes: data.notes,
+      completedAt: null,
+    });
+    if (!Capacitor.isNativePlatform()) {
+      void requestWebNotificationPermission();
+    }
+    await refreshCalendarData();
+  }
+
+  async function handleToggleReminder(reminder: Reminder) {
+    await syncEngine.saveReminder({
+      userId: activeUserId,
+      existing: reminder,
+      localDate: reminder.localDate,
+      dueTime: reminder.dueTime,
+      title: reminder.title,
+      notes: reminder.notes,
+      completedAt: reminder.completedAt ? null : Date.now(),
+    });
+    await refreshCalendarData();
+  }
+
+  async function handleDeleteReminder(reminder: Reminder) {
+    await syncEngine.deleteReminder(reminder);
+    await refreshCalendarData();
+  }
+
+  async function handleRestoreConflict(cf: ConflictSnapshot) {
+    await syncEngine.saveJournal({
+      userId: activeUserId,
+      localDate: cf.localDate,
+      title: cf.losingTitle,
+      body: cf.losingBody,
+      mood: currentJournal?.mood ?? null,
+      tags: currentJournal?.tags ?? [],
+    });
+    await syncEngine.resolveConflict(cf.id);
+    await selectDate(cf.localDate);
+  }
+
+  async function handleDismissConflict(cf: ConflictSnapshot) {
+    await syncEngine.resolveConflict(cf.id);
+    await refreshCalendarData();
+  }
+
+  async function handleLogin(email: string, password: string) {
+    const res = await loginApi(email, password, syncEngine.getDeviceId());
+    user = res.user;
+    await syncEngine.syncNow(true);
+    await refreshCalendarData();
+  }
+
+  async function handleRegister(email: string, password: string, displayName: string) {
+    const res = await registerApi(email, password, displayName, syncEngine.getDeviceId());
+    user = res.user;
+    await syncEngine.syncNow(true);
+    await refreshCalendarData();
+  }
+
+  async function handleLogout() {
+    await logoutApi();
+    user = null;
+    syncStatus = 'idle';
+  }
+
+  function handleKeydown(e: KeyboardEvent) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === 'ArrowLeft') void selectDate(addDays(selectedDate, -1));
+    if (e.key === 'ArrowRight') void selectDate(addDays(selectedDate, 1));
+    if (e.key.toLowerCase() === 't') void selectDate(today);
+  }
+
+  onMount(() => {
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let cleanupNetwork: (() => void) | null = null;
+
+    void (async () => {
+      storage = await getStorage();
+      await syncEngine.init();
+
+      const savedTheme = await storage.getMeta('theme');
+      if (savedTheme === 'dark' || savedTheme === 'light') {
+        applyTheme(savedTheme);
+      } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        applyTheme('dark');
+      }
+
+      syncEngine.onStateChange = (info) => {
+        syncStatus = info.status;
+        pendingCount = info.pendingCount;
+        syncError = info.error;
+      };
+      syncEngine.onDataUpdated = () => {
+        void refreshCalendarData();
+      };
+
+      await refreshCalendarData();
+
+      // Silent session restore when online
+      if (navigator.onLine) {
+        const ok = await tryRefreshSession();
+        if (ok) {
+          user = await fetchMeApi();
+          if (user) await syncEngine.syncNow(true);
+        }
+      } else {
+        syncStatus = 'offline';
+      }
+
+      // Check due web reminders every 20 seconds
+      timer = setInterval(async () => {
+        if (!storage) return;
+        const upcoming = await storage.getUpcomingActiveReminders();
+        checkDueWebReminders(upcoming, (r) => {
+          activeToast = { title: r.title, body: r.notes || `Pengingat pukul ${r.dueTime}` };
+          setTimeout(() => {
+            if (activeToast?.title === r.title) activeToast = null;
+          }, 8000);
+        });
+      }, 20_000);
+
+      // Network reconnect triggers (Web + Capacitor Android)
+      const onOnline = () => {
+        if (user) void syncEngine.syncNow(true);
+        else syncStatus = 'idle';
+      };
+      const onOffline = () => {
+        syncStatus = 'offline';
+      };
+      window.addEventListener('online', onOnline);
+      window.addEventListener('offline', onOffline);
+
+      let netHandle: { remove: () => Promise<void> } | null = null;
+      let appHandle: { remove: () => Promise<void> } | null = null;
+      if (Capacitor.isNativePlatform()) {
+        netHandle = await Network.addListener('networkStatusChange', (status) => {
+          if (status.connected && user) void syncEngine.syncNow(true);
+          else if (!status.connected) syncStatus = 'offline';
+        });
+        appHandle = await CapApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive && user) void syncEngine.syncNow(true);
+        });
+      }
+
+      cleanupNetwork = () => {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+        void netHandle?.remove();
+        void appHandle?.remove();
+      };
+    })();
+
+    return () => {
+      if (timer) clearInterval(timer);
+      cleanupNetwork?.();
+    };
+  });
+</script>
+
+<svelte:window onkeydown={handleKeydown} />
+
+<div class="mx-auto min-h-dvh max-w-6xl px-4 pb-16 pt-4 sm:px-6 sm:pt-6">
+  <!-- Top Bar -->
+  <header class="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-2.5">
+      <div
+        class="flex h-9 w-9 items-center justify-center rounded-xl"
+        style="background: var(--ink-primary); color: var(--bg-surface);"
+      >
+        <BookOpen class="h-4.5 w-4.5" />
+      </div>
+      <div>
+        <h1 class="font-serif-editorial text-xl font-semibold leading-none" style="color: var(--ink-primary);">
+          Journalink
+        </h1>
+        <p class="mt-0.5 text-[11px]" style="color: var(--ink-muted);">
+          Catatan harian & pengingat offline-first
+        </p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      {#if conflicts.length > 0}
+        <button
+          type="button"
+          onclick={() => (showConflictDrawer = true)}
+          class="focus-ring inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium cursor-pointer"
+          style="border-color: var(--accent-amber); background: var(--accent-amber-soft); color: var(--accent-amber);"
+        >
+          <AlertTriangle class="h-3.5 w-3.5" />
+          <span>{conflicts.length} konflik</span>
+        </button>
+      {/if}
+
+      <SyncStatusPill
+        status={syncStatus}
+        {pendingCount}
+        isAuthenticated={user !== null}
+        errorMessage={syncError}
+        onSync={() => void syncEngine.syncNow(user !== null)}
+        onAuthClick={() => (showAuthModal = true)}
+      />
+
+      <button
+        type="button"
+        onclick={() => applyTheme(theme === 'light' ? 'dark' : 'light')}
+        class="focus-ring flex h-8 w-8 items-center justify-center rounded-full border cursor-pointer"
+        style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-secondary);"
+        aria-label="Ganti tema"
+      >
+        {#if theme === 'light'}
+          <Moon class="h-4 w-4" />
+        {:else}
+          <Sun class="h-4 w-4" />
+        {/if}
+      </button>
+
+      {#if user}
+        <button
+          type="button"
+          onclick={handleLogout}
+          class="focus-ring flex h-8 w-8 items-center justify-center rounded-full border cursor-pointer"
+          style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-muted);"
+          title={`Keluar (${user.email})`}
+          aria-label="Keluar"
+        >
+          <LogOut class="h-4 w-4" />
+        </button>
+      {/if}
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="grid gap-6 lg:grid-cols-[minmax(330px,420px)_1fr]">
+    <!-- Calendar Column -->
+    <section class="space-y-3">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            onclick={() => shiftMonth(-1)}
+            class="focus-ring rounded-lg p-1.5 cursor-pointer"
+            style="color: var(--ink-secondary);"
+            aria-label="Bulan sebelumnya"
+          >
+            <ChevronLeft class="h-4 w-4" />
+          </button>
+          <h2 class="font-serif-editorial min-w-[140px] text-center text-lg font-medium" style="color: var(--ink-primary);">
+            {MONTH_NAMES_ID[viewMonth]} {viewYear}
+          </h2>
+          <button
+            type="button"
+            onclick={() => shiftMonth(1)}
+            class="focus-ring rounded-lg p-1.5 cursor-pointer"
+            style="color: var(--ink-secondary);"
+            aria-label="Bulan berikutnya"
+          >
+            <ChevronRight class="h-4 w-4" />
+          </button>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            onclick={() => selectDate(today)}
+            class="focus-ring rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer"
+            style="border-color: var(--border-hairline); color: var(--ink-secondary);"
+          >
+            Hari Ini
+          </button>
+          <button
+            type="button"
+            onclick={() => (showMobileMonth = !showMobileMonth)}
+            class="focus-ring inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium lg:hidden cursor-pointer"
+            style="border-color: var(--border-hairline); color: var(--ink-secondary);"
+          >
+            <CalendarIcon class="h-3.5 w-3.5" />
+            <span>{showMobileMonth ? 'Ringkas' : 'Bulan'}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Mobile Week Strip -->
+      <div class="lg:hidden">
+        {#if showMobileMonth}
+          <MonthGrid
+            year={viewYear}
+            monthIndex={viewMonth}
+            {selectedDate}
+            {today}
+            indicators={monthIndicators}
+            onSelectDate={selectDate}
+          />
+        {:else}
+          <WeekStrip
+            {selectedDate}
+            {today}
+            hasActivity={(d) => Boolean(monthIndicators[d]?.hasJournal || monthIndicators[d]?.reminderCount)}
+            onSelectDate={selectDate}
+          />
+        {/if}
+      </div>
+
+      <!-- Desktop Month Grid -->
+      <div class="hidden lg:block">
+        <MonthGrid
+          year={viewYear}
+          monthIndex={viewMonth}
+          {selectedDate}
+          {today}
+          indicators={monthIndicators}
+          onSelectDate={selectDate}
+        />
+      </div>
+    </section>
+
+    <!-- Day Detail Panel -->
+    <main class="paper-card space-y-6 rounded-2xl p-5 sm:p-7">
+      <div class="flex flex-wrap items-baseline justify-between gap-2 border-b pb-4" style="border-color: var(--border-hairline);">
+        <div>
+          <p class="text-[11px] font-semibold tracking-wider uppercase" style="color: var(--accent-terracotta);">
+            {selectedDate === today ? 'Hari Ini' : 'Tanggal Terpilih'}
+          </p>
+          <h2 class="font-serif-editorial mt-1 text-2xl sm:text-3xl font-medium" style="color: var(--ink-primary);">
+            {formatLongDateId(selectedDate)}
+          </h2>
+        </div>
+        <span class="tabular-nums text-xs" style="color: var(--ink-muted);">
+          {selectedDate}
+        </span>
+      </div>
+
+      <JournalEditor
+        localDate={selectedDate}
+        entry={currentJournal}
+        onSave={handleSaveJournal}
+        onDelete={handleDeleteJournal}
+      />
+
+      <ReminderList
+        localDate={selectedDate}
+        reminders={currentReminders}
+        onAdd={handleAddReminder}
+        onToggleComplete={handleToggleReminder}
+        onDelete={handleDeleteReminder}
+      />
+    </main>
+  </div>
+</div>
+
+<!-- In-app Reminder Toast -->
+{#if activeToast}
+  <div class="fixed bottom-4 right-4 z-40 max-w-sm rounded-2xl border p-4 shadow-lg" style="background: var(--bg-surface); border-color: var(--accent-terracotta);">
+    <div class="flex items-start gap-3">
+      <Bell class="mt-0.5 h-4 w-4 shrink-0" style="color: var(--accent-terracotta);" />
+      <div>
+        <p class="text-sm font-semibold" style="color: var(--ink-primary);">{activeToast.title}</p>
+        <p class="mt-0.5 text-xs" style="color: var(--ink-secondary);">{activeToast.body}</p>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showAuthModal}
+  <AuthModal
+    onLogin={handleLogin}
+    onRegister={handleRegister}
+    onClose={() => (showAuthModal = false)}
+  />
+{/if}
+
+{#if showConflictDrawer}
+  <ConflictDrawer
+    {conflicts}
+    onRestore={handleRestoreConflict}
+    onDismiss={handleDismissConflict}
+    onClose={() => (showConflictDrawer = false)}
+  />
+{/if}

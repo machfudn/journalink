@@ -1,0 +1,363 @@
+import {
+  createHlc,
+  mergeJournalEntry,
+  mergeReminder,
+  nextHlc,
+  receiveHlc,
+  type HlcState,
+  type JournalEntry,
+  type Mood,
+  type Reminder,
+} from '@journalink/shared';
+import { getStorage, type StorageAdapter } from '../storage/index.js';
+import { rescheduleNativeReminders } from '../notify/native.js';
+import { pullSyncApi, pushSyncApi, resolveConflictApi } from './api.js';
+
+export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
+
+export class SyncEngine {
+  private storage: StorageAdapter | null = null;
+  private hlcState: HlcState = createHlc('dev000');
+  private deviceId = 'dev000';
+  private isSyncing = false;
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onStateChange?: (info: { status: SyncStatus; pendingCount: number; lastSyncedAt: number | null; error?: string }) => void;
+  onDataUpdated?: () => void;
+
+  async init(): Promise<void> {
+    this.storage = await getStorage();
+    let devId = await this.storage.getMeta('deviceId');
+    if (!devId) {
+      devId = crypto.randomUUID().replace(/-/g, '').slice(0, 10);
+      await this.storage.setMeta('deviceId', devId);
+    }
+    this.deviceId = devId;
+
+    const savedHlc = await this.storage.getMeta('hlcWallMs');
+    this.hlcState = createHlc(devId, savedHlc ? Number(savedHlc) : Date.now());
+  }
+
+  getDeviceId(): string {
+    return this.deviceId;
+  }
+
+  private async mintHlc(): Promise<string> {
+    const hlc = nextHlc(this.hlcState, Date.now());
+    await this.storage?.setMeta('hlcWallMs', String(this.hlcState.wallMs));
+    return hlc;
+  }
+
+  private async requireStorage(): Promise<StorageAdapter> {
+    if (!this.storage) await this.init();
+    return this.storage!;
+  }
+
+  async saveJournal(params: {
+    userId: string;
+    localDate: string;
+    title: string;
+    body: string;
+    mood: Mood | null;
+    tags: string[];
+  }): Promise<JournalEntry> {
+    const storage = await this.requireStorage();
+    const existing = await storage.getJournalByDate(params.localDate);
+    const now = Date.now();
+    const hlc = await this.mintHlc();
+
+    const entry: JournalEntry = existing
+      ? {
+          ...existing,
+          title: params.title,
+          titleHlc: params.title !== existing.title ? hlc : existing.titleHlc,
+          body: params.body,
+          bodyHlc: params.body !== existing.body ? hlc : existing.bodyHlc,
+          mood: params.mood,
+          moodHlc: params.mood !== existing.mood ? hlc : existing.moodHlc,
+          tags: params.tags,
+          tagsHlc:
+            JSON.stringify(params.tags) !== JSON.stringify(existing.tags) ? hlc : existing.tagsHlc,
+          updatedHlc: hlc,
+        }
+      : {
+          id: `j_${params.localDate}_${crypto.randomUUID().slice(0, 8)}`,
+          userId: params.userId,
+          localDate: params.localDate,
+          title: params.title,
+          titleHlc: hlc,
+          body: params.body,
+          bodyHlc: hlc,
+          mood: params.mood,
+          moodHlc: hlc,
+          tags: params.tags,
+          tagsHlc: hlc,
+          deletedAt: null,
+          deletedHlc: '',
+          updatedHlc: hlc,
+          serverSeq: 0,
+          createdAt: now,
+        };
+
+    await storage.upsertJournal(entry);
+    await storage.enqueueOutbox({
+      mutationId: crypto.randomUUID(),
+      entityType: 'journal',
+      createdAt: now,
+      payload: {
+        id: entry.id,
+        localDate: entry.localDate,
+        title: entry.title,
+        titleHlc: entry.titleHlc,
+        body: entry.body,
+        bodyHlc: entry.bodyHlc,
+        mood: entry.mood,
+        moodHlc: entry.moodHlc,
+        tags: entry.tags,
+        tagsHlc: entry.tagsHlc,
+        deletedAt: entry.deletedAt,
+        deletedHlc: entry.deletedHlc,
+        updatedHlc: entry.updatedHlc,
+        baseHlc: existing?.updatedHlc ?? null,
+        createdAt: entry.createdAt,
+      },
+    });
+
+    await this.notifyPendingCount();
+    this.scheduleSync();
+    return entry;
+  }
+
+  async deleteJournal(entry: JournalEntry): Promise<void> {
+    const storage = await this.requireStorage();
+    const hlc = await this.mintHlc();
+    const now = Date.now();
+    const updated: JournalEntry = {
+      ...entry,
+      deletedAt: now,
+      deletedHlc: hlc,
+      updatedHlc: hlc,
+    };
+    await storage.upsertJournal(updated);
+    await storage.enqueueOutbox({
+      mutationId: crypto.randomUUID(),
+      entityType: 'journal',
+      createdAt: now,
+      payload: {
+        ...updated,
+        baseHlc: entry.updatedHlc,
+      },
+    });
+    await this.notifyPendingCount();
+    this.scheduleSync();
+  }
+
+  async saveReminder(params: {
+    userId: string;
+    existing?: Reminder | null;
+    localDate: string;
+    dueTime: string;
+    title: string;
+    notes: string;
+    completedAt: number | null;
+  }): Promise<Reminder> {
+    const storage = await this.requireStorage();
+    const existing = params.existing ?? null;
+    const hlc = await this.mintHlc();
+    const now = Date.now();
+
+    const reminder: Reminder = existing
+      ? {
+          ...existing,
+          localDate: params.localDate,
+          localDateHlc: params.localDate !== existing.localDate ? hlc : existing.localDateHlc,
+          dueTime: params.dueTime,
+          dueTimeHlc: params.dueTime !== existing.dueTime ? hlc : existing.dueTimeHlc,
+          title: params.title,
+          titleHlc: params.title !== existing.title ? hlc : existing.titleHlc,
+          notes: params.notes,
+          notesHlc: params.notes !== existing.notes ? hlc : existing.notesHlc,
+          completedAt: params.completedAt,
+          completedHlc: params.completedAt !== existing.completedAt ? hlc : existing.completedHlc,
+          updatedHlc: hlc,
+        }
+      : {
+          id: `r_${crypto.randomUUID().slice(0, 12)}`,
+          userId: params.userId,
+          localDate: params.localDate,
+          localDateHlc: hlc,
+          dueTime: params.dueTime,
+          dueTimeHlc: hlc,
+          title: params.title,
+          titleHlc: hlc,
+          notes: params.notes,
+          notesHlc: hlc,
+          completedAt: params.completedAt,
+          completedHlc: hlc,
+          deletedAt: null,
+          deletedHlc: '',
+          updatedHlc: hlc,
+          serverSeq: 0,
+          createdAt: now,
+        };
+
+    await storage.upsertReminder(reminder);
+    await storage.enqueueOutbox({
+      mutationId: crypto.randomUUID(),
+      entityType: 'reminder',
+      createdAt: now,
+      payload: { ...reminder },
+    });
+
+    const upcoming = await storage.getUpcomingActiveReminders();
+    await rescheduleNativeReminders(upcoming);
+    await this.notifyPendingCount();
+    this.scheduleSync();
+    return reminder;
+  }
+
+  async deleteReminder(reminder: Reminder): Promise<void> {
+    const storage = await this.requireStorage();
+    const hlc = await this.mintHlc();
+    const now = Date.now();
+    const updated: Reminder = {
+      ...reminder,
+      deletedAt: now,
+      deletedHlc: hlc,
+      updatedHlc: hlc,
+    };
+    await storage.upsertReminder(updated);
+    await storage.enqueueOutbox({
+      mutationId: crypto.randomUUID(),
+      entityType: 'reminder',
+      createdAt: now,
+      payload: { ...updated },
+    });
+    const upcoming = await storage.getUpcomingActiveReminders();
+    await rescheduleNativeReminders(upcoming);
+    await this.notifyPendingCount();
+    this.scheduleSync();
+  }
+
+  async resolveConflict(snapshotId: string): Promise<void> {
+    const storage = await this.requireStorage();
+    await storage.markConflictResolved(snapshotId, Date.now());
+    if (navigator.onLine) {
+      await resolveConflictApi(snapshotId).catch(() => {});
+    }
+    this.onDataUpdated?.();
+  }
+
+  private async notifyPendingCount(): Promise<void> {
+    const storage = await this.requireStorage();
+    const pendingCount = await storage.countOutbox();
+    const lastStr = await storage.getMeta('lastSyncedAt');
+    this.onStateChange?.({
+      status: navigator.onLine ? 'idle' : 'offline',
+      pendingCount,
+      lastSyncedAt: lastStr ? Number(lastStr) : null,
+    });
+  }
+
+  scheduleSync(delayMs = 1800): void {
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      void this.syncNow();
+    }, delayMs);
+  }
+
+  async syncNow(isAuthenticated = true): Promise<void> {
+    if (this.isSyncing || !isAuthenticated) return;
+    const storage = await this.requireStorage();
+    const pendingCount = await storage.countOutbox();
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const lastStr = await storage.getMeta('lastSyncedAt');
+      this.onStateChange?.({
+        status: 'offline',
+        pendingCount,
+        lastSyncedAt: lastStr ? Number(lastStr) : null,
+      });
+      return;
+    }
+
+    this.isSyncing = true;
+    const lastStr = await storage.getMeta('lastSyncedAt');
+    this.onStateChange?.({
+      status: 'syncing',
+      pendingCount,
+      lastSyncedAt: lastStr ? Number(lastStr) : null,
+    });
+
+    try {
+      // 1. Push pending outbox in batches of 50
+      while (true) {
+        const batch = await storage.getOutbox(50);
+        if (batch.length === 0) break;
+        const pushRes = await pushSyncApi({
+          deviceId: this.deviceId,
+          mutations: batch,
+        });
+        await storage.removeOutbox(pushRes.ackedIds);
+        for (const cf of pushRes.conflicts) {
+          await storage.upsertConflict(cf);
+        }
+      }
+
+      // 2. Pull remote changes incrementally using server_seq cursor
+      let cursor = Number((await storage.getMeta('pullCursor')) ?? '0');
+      let hasMore = true;
+      let pulledReminders = false;
+
+      while (hasMore) {
+        const pullRes = await pullSyncApi(cursor, 200);
+        for (const remote of pullRes.journalEntries) {
+          receiveHlc(this.hlcState, remote.updatedHlc);
+          const local = await storage.getJournalByDate(remote.localDate);
+          const merged = mergeJournalEntry(local && local.id === remote.id ? local : null, { ...remote }, remote.userId);
+          await storage.upsertJournal({ ...merged.merged, serverSeq: remote.serverSeq });
+        }
+        for (const remote of pullRes.reminders) {
+          pulledReminders = true;
+          receiveHlc(this.hlcState, remote.updatedHlc);
+          const localList = await storage.getRemindersByDate(remote.localDate);
+          const local = localList.find((r) => r.id === remote.id) ?? null;
+          const merged = mergeReminder(local, { ...remote }, remote.userId);
+          await storage.upsertReminder({ ...merged.merged, serverSeq: remote.serverSeq });
+        }
+        for (const cf of pullRes.conflictSnapshots) {
+          await storage.upsertConflict(cf);
+        }
+        cursor = pullRes.nextCursor;
+        hasMore = pullRes.hasMore;
+        await storage.setMeta('pullCursor', String(cursor));
+      }
+
+      await storage.setMeta('hlcWallMs', String(this.hlcState.wallMs));
+      const now = Date.now();
+      await storage.setMeta('lastSyncedAt', String(now));
+
+      if (pulledReminders) {
+        const upcoming = await storage.getUpcomingActiveReminders();
+        await rescheduleNativeReminders(upcoming);
+      }
+
+      const remaining = await storage.countOutbox();
+      this.onStateChange?.({ status: 'idle', pendingCount: remaining, lastSyncedAt: now });
+      this.onDataUpdated?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi';
+      const remaining = await storage.countOutbox();
+      this.onStateChange?.({
+        status: 'error',
+        pendingCount: remaining,
+        lastSyncedAt: lastStr ? Number(lastStr) : null,
+        error: msg,
+      });
+    } finally {
+      this.isSyncing = false;
+    }
+  }
+}
+
+export const syncEngine = new SyncEngine();

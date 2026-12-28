@@ -1,0 +1,158 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { ConflictSnapshot, JournalEntry, OutboxMutation, Reminder } from '@journalink/shared';
+import type { StorageAdapter } from './adapter.js';
+
+interface JournalinkDB extends DBSchema {
+  meta: {
+    key: string;
+    value: { key: string; value: string };
+  };
+  journals: {
+    key: string;
+    value: JournalEntry;
+    indexes: { by_date: string };
+  };
+  reminders: {
+    key: string;
+    value: Reminder;
+    indexes: { by_date: string };
+  };
+  conflicts: {
+    key: string;
+    value: ConflictSnapshot;
+    indexes: { by_date: string };
+  };
+  outbox: {
+    key: string;
+    value: OutboxMutation;
+    indexes: { by_created: number };
+  };
+}
+
+export class IndexedDbStorage implements StorageAdapter {
+  private db: IDBPDatabase<JournalinkDB> | null = null;
+
+  async init(): Promise<void> {
+    if (this.db) return;
+    this.db = await openDB<JournalinkDB>('journalink-local', 1, {
+      upgrade(db) {
+        db.createObjectStore('meta', { keyPath: 'key' });
+        const journals = db.createObjectStore('journals', { keyPath: 'id' });
+        journals.createIndex('by_date', 'localDate');
+        const reminders = db.createObjectStore('reminders', { keyPath: 'id' });
+        reminders.createIndex('by_date', 'localDate');
+        const conflicts = db.createObjectStore('conflicts', { keyPath: 'id' });
+        conflicts.createIndex('by_date', 'localDate');
+        const outbox = db.createObjectStore('outbox', { keyPath: 'mutationId' });
+        outbox.createIndex('by_created', 'createdAt');
+      },
+    });
+  }
+
+  private getDb(): IDBPDatabase<JournalinkDB> {
+    if (!this.db) throw new Error('IndexedDB belum diinisialisasi');
+    return this.db;
+  }
+
+  async getMeta(key: string): Promise<string | null> {
+    const row = await this.getDb().get('meta', key);
+    return row?.value ?? null;
+  }
+
+  async setMeta(key: string, value: string): Promise<void> {
+    await this.getDb().put('meta', { key, value });
+  }
+
+  async getJournalByDate(localDate: string): Promise<JournalEntry | null> {
+    const all = await this.getDb().getAllFromIndex('journals', 'by_date', localDate);
+    return all.find((j) => j.deletedAt === null) ?? null;
+  }
+
+  async getJournalsInRange(startDate: string, endDate: string): Promise<JournalEntry[]> {
+    const range = IDBKeyRange.bound(startDate, endDate);
+    const all = await this.getDb().getAllFromIndex('journals', 'by_date', range);
+    return all.filter((j) => j.deletedAt === null);
+  }
+
+  async getAllActiveJournals(): Promise<JournalEntry[]> {
+    const all = await this.getDb().getAll('journals');
+    return all.filter((j) => j.deletedAt === null);
+  }
+
+  async upsertJournal(entry: JournalEntry): Promise<void> {
+    await this.getDb().put('journals', entry);
+  }
+
+  async getRemindersByDate(localDate: string): Promise<Reminder[]> {
+    const all = await this.getDb().getAllFromIndex('reminders', 'by_date', localDate);
+    return all
+      .filter((r) => r.deletedAt === null)
+      .sort((a, b) => a.dueTime.localeCompare(b.dueTime));
+  }
+
+  async getRemindersInRange(startDate: string, endDate: string): Promise<Reminder[]> {
+    const range = IDBKeyRange.bound(startDate, endDate);
+    const all = await this.getDb().getAllFromIndex('reminders', 'by_date', range);
+    return all.filter((r) => r.deletedAt === null);
+  }
+
+  async getUpcomingActiveReminders(): Promise<Reminder[]> {
+    const all = await this.getDb().getAll('reminders');
+    return all.filter((r) => r.deletedAt === null && r.completedAt === null);
+  }
+
+  async upsertReminder(reminder: Reminder): Promise<void> {
+    await this.getDb().put('reminders', reminder);
+  }
+
+  async getUnresolvedConflicts(): Promise<ConflictSnapshot[]> {
+    const all = await this.getDb().getAll('conflicts');
+    return all
+      .filter((c) => c.resolvedAt === null)
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async upsertConflict(snapshot: ConflictSnapshot): Promise<void> {
+    await this.getDb().put('conflicts', snapshot);
+  }
+
+  async markConflictResolved(id: string, resolvedAt: number): Promise<void> {
+    const db = this.getDb();
+    const existing = await db.get('conflicts', id);
+    if (existing) {
+      await db.put('conflicts', { ...existing, resolvedAt });
+    }
+  }
+
+  async enqueueOutbox(mutation: OutboxMutation): Promise<void> {
+    await this.getDb().put('outbox', mutation);
+  }
+
+  async getOutbox(limit = 50): Promise<OutboxMutation[]> {
+    const all = await this.getDb().getAllFromIndex('outbox', 'by_created');
+    return all.slice(0, limit);
+  }
+
+  async removeOutbox(mutationIds: string[]): Promise<void> {
+    if (mutationIds.length === 0) return;
+    const tx = this.getDb().transaction('outbox', 'readwrite');
+    await Promise.all(mutationIds.map((id) => tx.store.delete(id)));
+    await tx.done;
+  }
+
+  async countOutbox(): Promise<number> {
+    return this.getDb().count('outbox');
+  }
+
+  async clearUserData(): Promise<void> {
+    const db = this.getDb();
+    const tx = db.transaction(['journals', 'reminders', 'conflicts', 'outbox'], 'readwrite');
+    await Promise.all([
+      tx.objectStore('journals').clear(),
+      tx.objectStore('reminders').clear(),
+      tx.objectStore('conflicts').clear(),
+      tx.objectStore('outbox').clear(),
+    ]);
+    await tx.done;
+  }
+}

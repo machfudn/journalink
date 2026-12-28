@@ -1,0 +1,93 @@
+@import 'tailwindcss';
+@import '@fontsource/newsreader/400.css';
+@import '@fontsource/newsreader/500.css';
+@import '@fontsource/newsreader/600.css';
+@import '@fontsource/plus-jakarta-sans/400.css';
+@import '@fontsource/plus-jakarta-sans/500.css';
+@import '@fontsource/plus-jakarta-sans/600.css';
+@import '@fontsource/plus-jakarta-sans/700.css';
+
+:root {
+  --bg-canvas: #f7f3ec;
+  --bg-surface: #fffdf9;
+  --bg-subtle: #efe9dc;
+  --bg-hover: #eae2d2;
+  --ink-primary: #1f1c18;
+  --ink-secondary: #4e473e;
+  --ink-muted: #756c60;
+  --border-hairline: #e3d9c6;
+  --accent-terracotta: #c25e3e;
+  --accent-terracotta-soft: #f6e4dd;
+  --accent-sage: #5d7a63;
+  --accent-sage-soft: #e3ede5;
+  --accent-amber: #b87a24;
+  --accent-amber-soft: #f7ecd6;
+  --shadow-paper: 0 1px 2px rgba(31, 28, 24, 0.05), 0 8px 24px rgba(31, 28, 24, 0.04);
+}
+
+:root[data-theme='dark'] {
+  --bg-canvas: #141311;
+  --bg-surface: #1e1c19;
+  --bg-subtle: #26231f;
+  --bg-hover: #2f2b26;
+  --ink-primary: #efeae0;
+  --ink-secondary: #c7bfb2;
+  --ink-muted: #988f82;
+  --border-hairline: #322d27;
+  --accent-terracotta: #df7d5c;
+  --accent-terracotta-soft: #3b241c;
+  --accent-sage: #7ea385;
+  --accent-sage-soft: #1f2b21;
+  --accent-amber: #d9a04c;
+  --accent-amber-soft: #332817;
+  --shadow-paper: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.25);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100dvh;
+}
+
+.font-serif-editorial {
+  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-paper);
+}
+
+.focus-ring:focus-visible {
+  outline: 2px solid var(--accent-terracotta);
+  outline-offset: 2px;
+}
+
+/* Smooth subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-hairline);
+  border-radius: 999px;
+}
