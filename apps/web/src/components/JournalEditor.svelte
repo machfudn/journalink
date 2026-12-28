@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { JournalEntry, Mood } from '@journalink/shared';
   import { Check, Loader2, Save, Trash2, Tag, X } from 'lucide-svelte';
+  import { MOOD_OPTIONS } from '../lib/moods.js';
 
   interface Props {
     localDate: string;
@@ -11,14 +12,7 @@
 
   let { localDate, entry, onSave, onDelete }: Props = $props();
 
-  const MOODS: { key: Mood; label: string }[] = [
-    { key: 'calm', label: 'Tenang' },
-    { key: 'happy', label: 'Senang' },
-    { key: 'focused', label: 'Fokus' },
-    { key: 'grateful', label: 'Bersyukur' },
-    { key: 'tired', label: 'Lelah' },
-    { key: 'stressed', label: 'Penat' },
-  ];
+  const MOODS = MOOD_OPTIONS;
 
   const MAX_TAGS = 15;
   const MAX_TAG_LENGTH = 32;

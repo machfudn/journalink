@@ -7,12 +7,15 @@
   interface Props {
     localDate: string;
     reminders: Reminder[];
+    highlightedReminderId?: string | null;
     onAdd: (data: { title: string; dueTime: string; notes: string }) => Promise<void>;
     onToggleComplete: (reminder: Reminder) => Promise<void>;
     onDelete: (reminder: Reminder) => Promise<void>;
   }
 
-  let { localDate, reminders, onAdd, onToggleComplete, onDelete }: Props = $props();
+  let { localDate, reminders, highlightedReminderId = null, onAdd, onToggleComplete, onDelete }: Props = $props();
+
+  let listEl = $state<HTMLUListElement | null>(null);
 
   let title = $state('');
   let dueTime = $state('09:00');
@@ -25,6 +28,15 @@
     localDate;
     showForm = false;
     confirmDeleteId = null;
+  });
+
+  $effect(() => {
+    const targetId = highlightedReminderId;
+    if (!targetId || !listEl) return;
+    const itemEl = listEl.querySelector(`[data-reminder-id="${CSS.escape(targetId)}"]`);
+    if (itemEl instanceof HTMLElement) {
+      itemEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   });
 
   async function handleDelete(reminder: Reminder) {
@@ -110,11 +122,12 @@
   {#if reminders.length === 0 && !showForm}
     <p class="py-2 text-xs" style="color: var(--ink-muted);">Belum ada pengingat untuk tanggal ini.</p>
   {:else}
-    <ul class="space-y-2">
+    <ul bind:this={listEl} class="space-y-2">
       {#each reminders as reminder (reminder.id)}
         <li
-          class="flex items-start gap-3 rounded-xl border p-3 transition-opacity"
-          style={`border-color: var(--border-hairline); ${reminder.completedAt ? 'opacity: 0.6;' : ''}`}
+          data-reminder-id={reminder.id}
+          class="flex items-start gap-3 rounded-xl border p-3 transition-all duration-300"
+          style={`border-color: ${highlightedReminderId === reminder.id ? 'var(--accent-terracotta)' : 'var(--border-hairline)'}; background: ${highlightedReminderId === reminder.id ? 'var(--accent-terracotta-soft)' : 'transparent'}; ${reminder.completedAt ? 'opacity: 0.6;' : ''}`}
         >
           <button
             type="button"

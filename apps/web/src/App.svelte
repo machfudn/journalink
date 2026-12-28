@@ -10,10 +10,12 @@
     BookOpen,
     CalendarCheck,
     Calendar as CalendarIcon,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     LogOut,
     Moon,
+    Search,
     Sun,
   } from 'lucide-svelte';
   import {
@@ -32,11 +34,14 @@
   import { checkDueWebReminders, requestWebNotificationPermission } from './lib/notify/web.js';
   import SyncStatusPill from './components/SyncStatusPill.svelte';
   import MonthGrid from './components/MonthGrid.svelte';
+  import MonthYearPicker from './components/MonthYearPicker.svelte';
+  import SearchModal from './components/SearchModal.svelte';
   import WeekStrip from './components/WeekStrip.svelte';
   import JournalEditor from './components/JournalEditor.svelte';
   import ReminderList from './components/ReminderList.svelte';
   import ConflictDrawer from './components/ConflictDrawer.svelte';
   import AuthModal from './components/AuthModal.svelte';
+  import { buildActivityIndex, type SearchResultItem } from './lib/search.js';
 
   const today = todayStr();
   let storage = $state<StorageAdapter | null>(null);
@@ -50,6 +55,11 @@
   let showAuthModal = $state(false);
   let showConflictDrawer = $state(false);
   let showMobileMonth = $state(false);
+  let showMonthPicker = $state(false);
+  let showSearchModal = $state(false);
+  let monthPickerContainerEl = $state<HTMLDivElement | null>(null);
+  let highlightedReminderId = $state<string | null>(null);
+  let highlightReminderTimer: ReturnType<typeof setTimeout> | null = null;
 
   let syncStatus = $state<SyncStatus>('idle');
   let pendingCount = $state(0);
@@ -57,11 +67,14 @@
 
   let currentJournal = $state<JournalEntry | null>(null);
   let currentReminders = $state<Reminder[]>([]);
+  let allJournals = $state<JournalEntry[]>([]);
+  let allReminders = $state<Reminder[]>([]);
   let monthIndicators = $state<Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }>>({});
   let conflicts = $state<ConflictSnapshot[]>([]);
   let activeToast = $state<{ title: string; body: string } | null>(null);
 
   const activeUserId = $derived(user?.id ?? 'local');
+  const activityIndex = $derived(buildActivityIndex(allJournals, allReminders));
 
   function applyTheme(next: 'light' | 'dark') {
     theme = next;
@@ -74,13 +87,24 @@
     const monthStart = toLocalDateStr(new Date(viewYear, viewMonth, 1 - 7));
     const monthEnd = toLocalDateStr(new Date(viewYear, viewMonth + 1, 14));
 
-    const [journals, reminders, unresolved, journalToday, remindersToday, outboxCount] = await Promise.all([
+    const [
+      journals,
+      reminders,
+      unresolved,
+      journalToday,
+      remindersToday,
+      outboxCount,
+      everyJournal,
+      everyReminder,
+    ] = await Promise.all([
       storage.getJournalsInRange(monthStart, monthEnd),
       storage.getRemindersInRange(monthStart, monthEnd),
       storage.getUnresolvedConflicts(),
       storage.getJournalByDate(selectedDate),
       storage.getRemindersByDate(selectedDate),
       storage.countOutbox(),
+      storage.getAllActiveJournals(),
+      storage.getAllActiveReminders(),
     ]);
 
     const map: Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }> = {};
@@ -103,6 +127,39 @@
     currentJournal = journalToday;
     currentReminders = remindersToday;
     pendingCount = outboxCount;
+    allJournals = everyJournal;
+    allReminders = everyReminder;
+  }
+
+  function handleSelectMonthYear(year: number, monthIndex: number) {
+    viewYear = year;
+    viewMonth = monthIndex;
+    showMobileMonth = true;
+    void refreshCalendarData();
+  }
+
+  async function handleSelectSearchResult(item: SearchResultItem) {
+    showSearchModal = false;
+    await selectDate(item.localDate);
+    if (item.type === 'reminder') {
+      highlightedReminderId = item.id;
+      if (highlightReminderTimer) clearTimeout(highlightReminderTimer);
+      highlightReminderTimer = setTimeout(() => {
+        if (highlightedReminderId === item.id) highlightedReminderId = null;
+      }, 2200);
+    }
+  }
+
+  function openSearch() {
+    showMonthPicker = false;
+    showSearchModal = true;
+  }
+
+  function handleWindowPointerDown(e: PointerEvent) {
+    if (!showMonthPicker || !monthPickerContainerEl) return;
+    if (!monthPickerContainerEl.contains(e.target as Node)) {
+      showMonthPicker = false;
+    }
   }
 
   async function selectDate(dateStr: string) {
@@ -227,8 +284,22 @@
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (showSearchModal) showSearchModal = false;
+      else openSearch();
+      return;
+    }
+
+    if (showSearchModal || showMonthPicker || showAuthModal || showConflictDrawer) return;
+
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === '/') {
+      e.preventDefault();
+      openSearch();
+      return;
+    }
     if (e.key === 'ArrowLeft') void selectDate(addDays(selectedDate, -1));
     if (e.key === 'ArrowRight') void selectDate(addDays(selectedDate, 1));
     if (e.key.toLowerCase() === 't') void selectDate(today);
@@ -321,7 +392,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onpointerdown={handleWindowPointerDown} />
 
 <div class="mx-auto min-h-dvh max-w-6xl px-4 pb-16 pt-4 sm:px-6 sm:pt-6">
   <!-- Top Bar -->
@@ -344,6 +415,24 @@
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onclick={openSearch}
+        title="Cari jurnal, tag, suasana, atau pengingat (Ctrl+K)"
+        aria-label="Cari jurnal dan pengingat"
+        class="focus-ring inline-flex h-8 w-8 items-center justify-center gap-2 rounded-full border text-xs font-medium transition-colors cursor-pointer sm:h-8 sm:w-auto sm:px-3"
+        style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-secondary);"
+      >
+        <Search class="h-3.5 w-3.5 shrink-0" />
+        <span class="hidden sm:inline">Cari</span>
+        <kbd
+          class="hidden rounded border px-1 py-px text-[10px] font-normal leading-none opacity-70 md:inline-block"
+          style="border-color: var(--border-hairline); color: var(--ink-muted);"
+        >
+          Ctrl K
+        </kbd>
+      </button>
+
       {#if conflicts.length > 0}
         <button
           type="button"
@@ -407,7 +496,7 @@
     <!-- Calendar Column -->
     <section class="space-y-3">
       <div class="flex items-center justify-between">
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1">
           <button
             type="button"
             onclick={() => shiftMonth(-1)}
@@ -417,9 +506,38 @@
           >
             <ChevronLeft class="h-4 w-4" />
           </button>
-          <h2 class="font-serif-editorial min-w-[140px] text-center text-lg font-medium" style="color: var(--ink-primary);">
-            {MONTH_NAMES_ID[viewMonth]} {viewYear}
-          </h2>
+
+          <div bind:this={monthPickerContainerEl} class="relative">
+            <button
+              type="button"
+              onclick={() => (showMonthPicker = !showMonthPicker)}
+              aria-expanded={showMonthPicker}
+              aria-haspopup="dialog"
+              title="Klik untuk memilih bulan atau tahun"
+              class="focus-ring font-serif-editorial inline-flex min-w-[144px] items-center justify-center gap-1 rounded-xl px-2.5 py-1 text-lg font-medium transition-colors cursor-pointer"
+              style={showMonthPicker
+                ? 'background: var(--bg-subtle); color: var(--ink-primary);'
+                : 'color: var(--ink-primary);'}
+            >
+              <span>{MONTH_NAMES_ID[viewMonth]} <span class="tabular-nums">{viewYear}</span></span>
+              <ChevronDown
+                class={`h-4 w-4 shrink-0 transition-transform ${showMonthPicker ? 'rotate-180' : ''}`}
+                style="color: var(--ink-muted);"
+              />
+            </button>
+
+            {#if showMonthPicker}
+              <MonthYearPicker
+                {viewYear}
+                {viewMonth}
+                {today}
+                activity={activityIndex}
+                onSelectMonth={handleSelectMonthYear}
+                onClose={() => (showMonthPicker = false)}
+              />
+            {/if}
+          </div>
+
           <button
             type="button"
             onclick={() => shiftMonth(1)}
@@ -515,6 +633,7 @@
       <ReminderList
         localDate={selectedDate}
         reminders={currentReminders}
+        {highlightedReminderId}
         onAdd={handleAddReminder}
         onToggleComplete={handleToggleReminder}
         onDelete={handleDeleteReminder}
@@ -550,5 +669,15 @@
     onRestore={handleRestoreConflict}
     onDismiss={handleDismissConflict}
     onClose={() => (showConflictDrawer = false)}
+  />
+{/if}
+
+{#if showSearchModal}
+  <SearchModal
+    journals={allJournals}
+    reminders={allReminders}
+    {today}
+    onSelect={(item) => void handleSelectSearchResult(item)}
+    onClose={() => (showSearchModal = false)}
   />
 {/if}
