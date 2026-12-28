@@ -9,7 +9,10 @@ import { requireAuth } from '../middleware/auth.js';
 import { isOriginAllowed } from '../middleware/security.js';
 
 const REFRESH_COOKIE_NAME = 'jl_refresh';
-const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days sliding window
+const REFRESH_ABSOLUTE_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days absolute max
+const ROTATION_GRACE_MS = 20 * 1000; // 20s grace window for multi-tab / network retry races
+const TOKEN_CLEANUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // keep expired/revoked rows 7 days for forensics
 const AUTH_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const AUTH_MAX_ATTEMPTS = 15;
 
@@ -24,25 +27,44 @@ function getClientIp(headerValue: string | undefined): string {
   return headerValue?.split(',')[0]?.trim() || 'unknown';
 }
 
+function scheduleTokenCleanup(c: Parameters<typeof setCookie>[0], db: D1Database, nowMs: number) {
+  const cutoff = nowMs - TOKEN_CLEANUP_RETENTION_MS;
+  const task = db
+    .prepare(
+      'DELETE FROM refresh_tokens WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)',
+    )
+    .bind(cutoff, cutoff)
+    .run()
+    .catch(() => {});
+
+  try {
+    c.executionCtx?.waitUntil(task);
+  } catch {
+    // executionCtx is unavailable in direct app.request() unit tests
+  }
+}
+
 async function issueSession(
   db: D1Database,
   jwtSecret: string,
   user: { id: string; email: string; display_name: string; created_at: number },
   deviceId: string,
   familyId: string = crypto.randomUUID(),
+  familyExpiresAt?: number,
 ) {
   const nowMs = Date.now();
   const rawRefresh = randomToken(32);
   const refreshHash = await sha256Hex(rawRefresh);
   const refreshId = crypto.randomUUID();
-  const expiresAt = nowMs + REFRESH_TTL_MS;
+  const effectiveFamilyExpiresAt = familyExpiresAt ?? nowMs + REFRESH_ABSOLUTE_TTL_MS;
+  const expiresAt = Math.min(nowMs + REFRESH_TTL_MS, effectiveFamilyExpiresAt);
 
   await db
     .prepare(
-      `INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, device_id, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, device_id, expires_at, family_expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(refreshId, user.id, familyId, refreshHash, deviceId, expiresAt, nowMs)
+    .bind(refreshId, user.id, familyId, refreshHash, deviceId, expiresAt, effectiveFamilyExpiresAt, nowMs)
     .run();
 
   const accessToken = await signAccessToken(user.id, user.email, jwtSecret, nowMs);
@@ -51,6 +73,7 @@ async function issueSession(
     refreshToken: rawRefresh,
     refreshId,
     expiresAt,
+    familyExpiresAt: effectiveFamilyExpiresAt,
     user: {
       id: user.id,
       email: user.email,
@@ -65,13 +88,15 @@ function setRefreshCookie(
   refreshToken: string,
   sameSite: 'Strict' | 'Lax' | 'None',
   isSecure: boolean,
+  expiresAtMs: number,
 ) {
+  const maxAge = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000));
   setCookie(c, REFRESH_COOKIE_NAME, refreshToken, {
     httpOnly: true,
     secure: isSecure,
     sameSite,
     path: '/v1/auth',
-    maxAge: Math.floor(REFRESH_TTL_MS / 1000),
+    maxAge,
   });
 }
 
@@ -114,7 +139,8 @@ authRoutes.post('/register', async (c) => {
   );
 
   const isSecure = c.req.url.startsWith('https://');
-  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure);
+  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
+  scheduleTokenCleanup(c, c.env.DB, nowMs);
 
   return c.json(
     {
@@ -153,7 +179,8 @@ authRoutes.post('/login', async (c) => {
 
   const session = await issueSession(c.env.DB, c.env.JWT_SECRET, user, deviceId ?? 'web');
   const isSecure = c.req.url.startsWith('https://');
-  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure);
+  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
+  scheduleTokenCleanup(c, c.env.DB, Date.now());
 
   return c.json({
     accessToken: session.accessToken,
@@ -175,12 +202,12 @@ authRoutes.post('/refresh', async (c) => {
 
   const rawToken = bodyToken ?? cookieToken;
   if (!rawToken) {
-    return c.json({ error: 'Refresh token tidak ditemukan' }, 401);
+    return c.json({ error: 'Refresh token tidak ditemukan', code: 'SESSION_EXPIRED' }, 401);
   }
 
   const tokenHash = await sha256Hex(rawToken);
   const stored = await c.env.DB.prepare(
-    `SELECT id, user_id, family_id, device_id, expires_at, revoked_at, replaced_by_id
+    `SELECT id, user_id, family_id, device_id, expires_at, family_expires_at, revoked_at, replaced_by_id, created_at
      FROM refresh_tokens WHERE token_hash = ?`,
   )
     .bind(tokenHash)
@@ -190,28 +217,48 @@ authRoutes.post('/refresh', async (c) => {
       family_id: string;
       device_id: string;
       expires_at: number;
+      family_expires_at: number | null;
       revoked_at: number | null;
       replaced_by_id: string | null;
+      created_at: number;
     }>();
 
   const nowMs = Date.now();
   if (!stored) {
-    return c.json({ error: 'Refresh token tidak valid' }, 401);
+    return c.json({ error: 'Refresh token tidak valid', code: 'SESSION_EXPIRED' }, 401);
   }
 
-  // Reuse detection: if an already-rotated or revoked token is presented again, revoke entire family!
+  // Rotation grace window: tolerate concurrent multi-tab refreshes / slow network retries within 20s
+  if (
+    stored.replaced_by_id !== null &&
+    stored.revoked_at !== null &&
+    nowMs - stored.revoked_at <= ROTATION_GRACE_MS
+  ) {
+    return c.json(
+      { error: 'Sesi sedang diperbarui oleh tab lain', code: 'TOKEN_ROTATION_IN_FLIGHT' },
+      409,
+    );
+  }
+
+  // Reuse detection: if an already-rotated or revoked token is presented outside grace window, revoke entire family
   if (stored.revoked_at !== null || stored.replaced_by_id !== null) {
     await c.env.DB.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL')
       .bind(nowMs, stored.family_id)
       .run();
     deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/v1/auth' });
-    return c.json({ error: 'Sesi dicabut karena deteksi penggunaan ulang token' }, 401);
+    return c.json(
+      { error: 'Sesi dicabut karena deteksi penggunaan ulang token', code: 'TOKEN_REVOKED' },
+      401,
+    );
   }
 
-  if (stored.expires_at <= nowMs) {
+  const effectiveFamilyExpiresAt =
+    stored.family_expires_at ?? stored.created_at + REFRESH_ABSOLUTE_TTL_MS;
+
+  if (stored.expires_at <= nowMs || effectiveFamilyExpiresAt <= nowMs) {
     await c.env.DB.prepare('UPDATE refresh_tokens SET revoked_at = ? WHERE id = ?').bind(nowMs, stored.id).run();
     deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/v1/auth' });
-    return c.json({ error: 'Refresh token kedaluwarsa' }, 401);
+    return c.json({ error: 'Sesi berakhir. Silakan login ulang.', code: 'SESSION_EXPIRED' }, 401);
   }
 
   const user = await c.env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE id = ?')
@@ -219,18 +266,26 @@ authRoutes.post('/refresh', async (c) => {
     .first<{ id: string; email: string; display_name: string; created_at: number }>();
 
   if (!user) {
-    return c.json({ error: 'Akun tidak ditemukan' }, 401);
+    return c.json({ error: 'Akun tidak ditemukan', code: 'SESSION_EXPIRED' }, 401);
   }
 
   const deviceId = (parsed.success && parsed.data.deviceId) || stored.device_id;
-  const session = await issueSession(c.env.DB, c.env.JWT_SECRET, user, deviceId, stored.family_id);
+  const session = await issueSession(
+    c.env.DB,
+    c.env.JWT_SECRET,
+    user,
+    deviceId,
+    stored.family_id,
+    effectiveFamilyExpiresAt,
+  );
 
   await c.env.DB.prepare('UPDATE refresh_tokens SET revoked_at = ?, replaced_by_id = ? WHERE id = ?')
     .bind(nowMs, session.refreshId, stored.id)
     .run();
 
   const isSecure = c.req.url.startsWith('https://');
-  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure);
+  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
+  scheduleTokenCleanup(c, c.env.DB, nowMs);
 
   return c.json({
     accessToken: session.accessToken,
