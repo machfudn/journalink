@@ -66,7 +66,7 @@ export class SyncEngine {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   onStateChange?: (info: { status: SyncStatus; pendingCount: number; lastSyncedAt: number | null; error?: string }) => void;
-  onDataUpdated?: () => void;
+  onDataUpdated?: (info?: { pulledReminders?: boolean }) => void;
 
   async init(): Promise<void> {
     this.storage = await getStorage();
@@ -357,20 +357,40 @@ export class SyncEngine {
 
       while (hasMore) {
         const pullRes = await pullSyncApi(cursor, 200);
-        for (const remote of pullRes.journalEntries) {
-          receiveHlc(this.hlcState, remote.updatedHlc);
-          const local = await storage.getJournalByDate(remote.localDate);
-          const merged = mergeJournalEntry(local && local.id === remote.id ? local : null, { ...remote }, remote.userId);
-          await storage.upsertJournal({ ...merged.merged, serverSeq: remote.serverSeq });
+
+        if (pullRes.journalEntries.length > 0) {
+          const remoteIds = pullRes.journalEntries.map((r) => r.id);
+          const localRows = await storage.getJournalsByIds(remoteIds);
+          const localMap = new Map(localRows.map((row) => [row.id, row]));
+          const toUpsert: JournalEntry[] = [];
+          for (const remote of pullRes.journalEntries) {
+            receiveHlc(this.hlcState, remote.updatedHlc);
+            const local = localMap.get(remote.id) ?? null;
+            const merged = mergeJournalEntry(local, { ...remote }, remote.userId);
+            const nextRow = { ...merged.merged, serverSeq: remote.serverSeq };
+            localMap.set(remote.id, nextRow);
+            toUpsert.push(nextRow);
+          }
+          await storage.upsertJournalsBatch(toUpsert);
         }
-        for (const remote of pullRes.reminders) {
+
+        if (pullRes.reminders.length > 0) {
           pulledReminders = true;
-          receiveHlc(this.hlcState, remote.updatedHlc);
-          const localList = await storage.getRemindersByDate(remote.localDate);
-          const local = localList.find((r) => r.id === remote.id) ?? null;
-          const merged = mergeReminder(local, { ...remote }, remote.userId);
-          await storage.upsertReminder({ ...merged.merged, serverSeq: remote.serverSeq });
+          const remoteIds = pullRes.reminders.map((r) => r.id);
+          const localRows = await storage.getRemindersByIds(remoteIds);
+          const localMap = new Map(localRows.map((row) => [row.id, row]));
+          const toUpsert: Reminder[] = [];
+          for (const remote of pullRes.reminders) {
+            receiveHlc(this.hlcState, remote.updatedHlc);
+            const local = localMap.get(remote.id) ?? null;
+            const merged = mergeReminder(local, { ...remote }, remote.userId);
+            const nextRow = { ...merged.merged, serverSeq: remote.serverSeq };
+            localMap.set(remote.id, nextRow);
+            toUpsert.push(nextRow);
+          }
+          await storage.upsertRemindersBatch(toUpsert);
         }
+
         for (const cf of pullRes.conflictSnapshots) {
           await storage.upsertConflict(cf);
         }
@@ -390,7 +410,7 @@ export class SyncEngine {
 
       const remaining = await storage.countOutbox();
       this.onStateChange?.({ status: 'idle', pendingCount: remaining, lastSyncedAt: now });
-      this.onDataUpdated?.();
+      this.onDataUpdated?.({ pulledReminders });
     } catch (err) {
       const remaining = await storage.countOutbox();
       if (err instanceof SessionExpiredError) {

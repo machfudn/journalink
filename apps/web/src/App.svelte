@@ -83,6 +83,10 @@
   let currentReminders = $state<Reminder[]>([]);
   let allJournals = $state<JournalEntry[]>([]);
   let allReminders = $state<Reminder[]>([]);
+  let globalCacheDirty = true;
+  let isLoadingGlobalData = $state(false);
+  let upcomingRemindersCache: Reminder[] = [];
+  let upcomingRemindersDirty = true;
   let monthIndicators = $state<Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }>>({});
   let conflicts = $state<ConflictSnapshot[]>([]);
   let activeToast = $state<{ title: string; body: string } | null>(null);
@@ -92,6 +96,33 @@
 
   const activeUserId = $derived(user?.id ?? 'local');
   const activityIndex = $derived(buildActivityIndex(allJournals, allReminders));
+
+  function markGlobalCacheDirty(markUpcoming = false) {
+    globalCacheDirty = true;
+    if (markUpcoming) upcomingRemindersDirty = true;
+  }
+
+  async function ensureGlobalData() {
+    if (!storage || !globalCacheDirty || isLoadingGlobalData) return;
+    isLoadingGlobalData = true;
+    try {
+      const [everyJournal, everyReminder] = await Promise.all([
+        storage.getAllActiveJournals(),
+        storage.getAllActiveReminders(),
+      ]);
+      allJournals = everyJournal;
+      allReminders = everyReminder;
+      globalCacheDirty = false;
+    } finally {
+      isLoadingGlobalData = false;
+    }
+  }
+
+  async function refreshUpcomingRemindersCache() {
+    if (!storage) return;
+    upcomingRemindersCache = await storage.getUpcomingActiveReminders();
+    upcomingRemindersDirty = false;
+  }
 
   function applyTheme(next: 'light' | 'dark') {
     theme = next;
@@ -104,29 +135,27 @@
     void storage?.setMeta('autoSave', next ? '1' : '0');
   }
 
-  async function refreshCalendarData() {
+  async function refreshDayData(dateStr = selectedDate) {
     if (!storage) return;
-    const monthStart = toLocalDateStr(new Date(viewYear, viewMonth, 1 - 7));
-    const monthEnd = toLocalDateStr(new Date(viewYear, viewMonth + 1, 14));
+    const [journalToday, remindersToday, outboxCount] = await Promise.all([
+      storage.getJournalByDate(dateStr),
+      storage.getRemindersByDate(dateStr),
+      storage.countOutbox(),
+    ]);
+    currentJournal = journalToday;
+    currentReminders = remindersToday;
+    pendingCount = outboxCount;
+  }
 
-    const [
-      journals,
-      reminders,
-      unresolved,
-      journalToday,
-      remindersToday,
-      outboxCount,
-      everyJournal,
-      everyReminder,
-    ] = await Promise.all([
+  async function refreshMonthData(year = viewYear, month = viewMonth) {
+    if (!storage) return;
+    const monthStart = toLocalDateStr(new Date(year, month, 1 - 7));
+    const monthEnd = toLocalDateStr(new Date(year, month + 1, 14));
+
+    const [journals, reminders, unresolved] = await Promise.all([
       storage.getJournalsInRange(monthStart, monthEnd),
       storage.getRemindersInRange(monthStart, monthEnd),
       storage.getUnresolvedConflicts(),
-      storage.getJournalByDate(selectedDate),
-      storage.getRemindersByDate(selectedDate),
-      storage.countOutbox(),
-      storage.getAllActiveJournals(),
-      storage.getAllActiveReminders(),
     ]);
 
     const map: Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }> = {};
@@ -146,18 +175,21 @@
 
     monthIndicators = map;
     conflicts = unresolved;
-    currentJournal = journalToday;
-    currentReminders = remindersToday;
-    pendingCount = outboxCount;
-    allJournals = everyJournal;
-    allReminders = everyReminder;
+  }
+
+  async function refreshCalendarData() {
+    if (!storage) return;
+    await Promise.all([refreshMonthData(), refreshDayData()]);
+    if (showMonthPicker || showSearchModal) {
+      await ensureGlobalData();
+    }
   }
 
   function handleSelectMonthYear(year: number, monthIndex: number) {
     viewYear = year;
     viewMonth = monthIndex;
     showMobileMonth = true;
-    void refreshCalendarData();
+    void refreshMonthData(year, monthIndex);
   }
 
   async function handleSelectSearchResult(item: SearchResultItem) {
@@ -172,9 +204,16 @@
     }
   }
 
+  function toggleMonthPicker() {
+    const next = !showMonthPicker;
+    showMonthPicker = next;
+    if (next) void ensureGlobalData();
+  }
+
   function openSearch() {
     showMonthPicker = false;
     showSearchModal = true;
+    void ensureGlobalData();
   }
 
   function handleWindowPointerDown(e: PointerEvent) {
@@ -187,11 +226,14 @@
   async function applyDateSelection(dateStr: string) {
     selectedDate = dateStr;
     const dt = parseLocalDate(dateStr);
-    if (dt.getFullYear() !== viewYear || dt.getMonth() !== viewMonth) {
+    const monthChanged = dt.getFullYear() !== viewYear || dt.getMonth() !== viewMonth;
+    if (monthChanged) {
       viewYear = dt.getFullYear();
       viewMonth = dt.getMonth();
+      await Promise.all([refreshMonthData(viewYear, viewMonth), refreshDayData(dateStr)]);
+    } else {
+      await refreshDayData(dateStr);
     }
-    await refreshCalendarData();
   }
 
   async function selectDate(dateStr: string) {
@@ -230,7 +272,7 @@
     const dt = new Date(viewYear, viewMonth + delta, 1);
     viewYear = dt.getFullYear();
     viewMonth = dt.getMonth();
-    void refreshCalendarData();
+    void refreshMonthData(viewYear, viewMonth);
   }
 
   async function handleSaveJournal(data: { title: string; body: string; mood: Mood | null; tags: string[] }) {
@@ -239,6 +281,7 @@
       localDate: selectedDate,
       ...data,
     });
+    markGlobalCacheDirty();
     await refreshCalendarData();
   }
 
@@ -252,6 +295,7 @@
   async function handleDeleteJournal(entry: JournalEntry) {
     try {
       await syncEngine.deleteJournal(entry);
+      markGlobalCacheDirty();
       await refreshCalendarData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghapus catatan';
@@ -272,7 +316,8 @@
     if (!Capacitor.isNativePlatform()) {
       void requestWebNotificationPermission();
     }
-    await refreshCalendarData();
+    markGlobalCacheDirty(true);
+    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
   }
 
   async function handleUpdateReminder(
@@ -291,7 +336,8 @@
     if (data.localDate !== reminder.localDate) {
       showToast('Pengingat dipindahkan', `Dipindahkan ke tanggal ${formatDisplayDate(data.localDate)}.`);
     }
-    await refreshCalendarData();
+    markGlobalCacheDirty(true);
+    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
   }
 
   async function handleToggleReminder(reminder: Reminder) {
@@ -304,13 +350,15 @@
       notes: reminder.notes,
       completedAt: reminder.completedAt ? null : Date.now(),
     });
-    await refreshCalendarData();
+    markGlobalCacheDirty(true);
+    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
   }
 
   async function handleDeleteReminder(reminder: Reminder) {
     try {
       await syncEngine.deleteReminder(reminder);
-      await refreshCalendarData();
+      markGlobalCacheDirty(true);
+      await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghapus pengingat';
       showToast('Gagal menghapus pengingat', msg);
@@ -442,8 +490,10 @@
         pendingCount = info.pendingCount;
         syncError = info.error;
       };
-      syncEngine.onDataUpdated = () => {
+      syncEngine.onDataUpdated = (info) => {
+        markGlobalCacheDirty(Boolean(info?.pulledReminders));
         void refreshCalendarData();
+        if (info?.pulledReminders) void refreshUpcomingRemindersCache();
       };
 
       const savedLoggedOut = await storage.getMeta('loggedOut');
@@ -463,7 +513,7 @@
         },
       });
 
-      await refreshCalendarData();
+      await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
 
       // Silent session restore when online
       if (navigator.onLine) {
@@ -472,11 +522,11 @@
         syncStatus = 'offline';
       }
 
-      // Check due web reminders every 20 seconds
+      // Check due web reminders every 20 seconds using cached in-memory list
       timer = setInterval(async () => {
         if (!storage) return;
-        const upcoming = await storage.getUpcomingActiveReminders();
-        checkDueWebReminders(upcoming, (r) => {
+        if (upcomingRemindersDirty) await refreshUpcomingRemindersCache();
+        checkDueWebReminders(upcomingRemindersCache, (r) => {
           activeToast = { title: r.title, body: r.notes || `Pengingat pukul ${formatTime(r.dueTime)}` };
           setTimeout(() => {
             if (activeToast?.title === r.title) activeToast = null;
@@ -689,7 +739,7 @@
 
           <button
             type="button"
-            onclick={() => (showMonthPicker = !showMonthPicker)}
+            onclick={toggleMonthPicker}
             aria-expanded={showMonthPicker}
             aria-haspopup="dialog"
             title="Klik untuk memilih bulan atau tahun"
@@ -862,6 +912,7 @@
     journals={allJournals}
     reminders={allReminders}
     {today}
+    isLoading={isLoadingGlobalData}
     onSelect={(item) => void handleSelectSearchResult(item)}
     onClose={() => (showSearchModal = false)}
   />
