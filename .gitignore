@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Builds
+dist/
+build/
+.svelte-kit/
+.wrangler/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+*.jks
+*.keystore
+key.properties
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Android build outputs
+apps/web/android/.gradle/
+apps/web/android/app/build/
+apps/web/android/build/
+apps/web/android/local.properties
+
+DEPLOYMENT.md

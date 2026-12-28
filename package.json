@@ -1,0 +1,24 @@
+{
+  "name": "journalink",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev:api": "npm --workspace=@journalink/api run dev",
+    "dev:web": "npm --workspace=@journalink/web run dev",
+    "build": "npm --workspace=@journalink/shared run build && npm --workspace=@journalink/web run build",
+    "typecheck": "npm --workspace=@journalink/shared run typecheck && npm --workspace=@journalink/api run typecheck && npm --workspace=@journalink/web run typecheck",
+    "test": "npm --workspace=@journalink/shared run test && npm --workspace=@journalink/api run test",
+    "deploy:api": "npm --workspace=@journalink/api run deploy",
+    "deploy:web": "npm --workspace=@journalink/web run deploy"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}
