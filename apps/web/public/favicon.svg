@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <style>
+    .bg { fill: #1F1C18; }
+    .ink { stroke: #F7F3EC; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #EFEAE0; }
+      .ink { stroke: #1E1C19; }
+    }
+  </style>
+  <rect width="64" height="64" rx="16" class="bg" />
+  <g transform="translate(12.2 12.2) scale(1.65)" fill="none" class="ink" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 7v14" />
+    <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
+  </g>
+</svg>
