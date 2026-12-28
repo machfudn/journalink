@@ -80,7 +80,11 @@ export class IndexedDbStorage implements StorageAdapter {
   }
 
   async upsertJournal(entry: JournalEntry): Promise<void> {
-    await this.getDb().put('journals', entry);
+    const plain: JournalEntry = {
+      ...entry,
+      tags: Array.from(entry.tags ?? [], String),
+    };
+    await this.getDb().put('journals', plain);
   }
 
   async getRemindersByDate(localDate: string): Promise<Reminder[]> {
@@ -102,7 +106,7 @@ export class IndexedDbStorage implements StorageAdapter {
   }
 
   async upsertReminder(reminder: Reminder): Promise<void> {
-    await this.getDb().put('reminders', reminder);
+    await this.getDb().put('reminders', { ...reminder });
   }
 
   async getUnresolvedConflicts(): Promise<ConflictSnapshot[]> {
@@ -125,7 +129,20 @@ export class IndexedDbStorage implements StorageAdapter {
   }
 
   async enqueueOutbox(mutation: OutboxMutation): Promise<void> {
-    await this.getDb().put('outbox', mutation);
+    const plain: OutboxMutation =
+      mutation.entityType === 'journal'
+        ? {
+            ...mutation,
+            payload: {
+              ...mutation.payload,
+              tags: Array.from(mutation.payload.tags ?? [], String),
+            },
+          }
+        : {
+            ...mutation,
+            payload: { ...mutation.payload },
+          };
+    await this.getDb().put('outbox', plain);
   }
 
   async getOutbox(limit = 50): Promise<OutboxMutation[]> {

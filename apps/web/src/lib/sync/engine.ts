@@ -15,6 +15,49 @@ import { pullSyncApi, pushSyncApi, resolveConflictApi } from './api.js';
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
 
+function toPlainJournal(entry: JournalEntry): JournalEntry {
+  return {
+    id: String(entry.id),
+    userId: String(entry.userId),
+    localDate: String(entry.localDate),
+    title: String(entry.title),
+    titleHlc: String(entry.titleHlc),
+    body: String(entry.body),
+    bodyHlc: String(entry.bodyHlc),
+    mood: entry.mood,
+    moodHlc: String(entry.moodHlc),
+    tags: Array.from(entry.tags ?? [], String),
+    tagsHlc: String(entry.tagsHlc),
+    deletedAt: entry.deletedAt,
+    deletedHlc: String(entry.deletedHlc),
+    updatedHlc: String(entry.updatedHlc),
+    serverSeq: Number(entry.serverSeq ?? 0),
+    createdAt: Number(entry.createdAt),
+  };
+}
+
+function toPlainReminder(reminder: Reminder): Reminder {
+  return {
+    id: String(reminder.id),
+    userId: String(reminder.userId),
+    localDate: String(reminder.localDate),
+    localDateHlc: String(reminder.localDateHlc),
+    dueTime: String(reminder.dueTime),
+    dueTimeHlc: String(reminder.dueTimeHlc),
+    title: String(reminder.title),
+    titleHlc: String(reminder.titleHlc),
+    notes: String(reminder.notes),
+    notesHlc: String(reminder.notesHlc),
+    completedAt: reminder.completedAt,
+    completedHlc: String(reminder.completedHlc),
+    deletedAt: reminder.deletedAt,
+    deletedHlc: String(reminder.deletedHlc),
+    updatedHlc: String(reminder.updatedHlc),
+    serverSeq: Number(reminder.serverSeq ?? 0),
+    createdAt: Number(reminder.createdAt),
+  };
+}
+
 export class SyncEngine {
   private storage: StorageAdapter | null = null;
   private hlcState: HlcState = createHlc('dev000');
@@ -66,18 +109,19 @@ export class SyncEngine {
     const now = Date.now();
     const hlc = await this.mintHlc();
 
+    const plainTags = Array.from(params.tags ?? [], String);
     const entry: JournalEntry = existing
       ? {
-          ...existing,
+          ...toPlainJournal(existing),
           title: params.title,
           titleHlc: params.title !== existing.title ? hlc : existing.titleHlc,
           body: params.body,
           bodyHlc: params.body !== existing.body ? hlc : existing.bodyHlc,
           mood: params.mood,
           moodHlc: params.mood !== existing.mood ? hlc : existing.moodHlc,
-          tags: params.tags,
+          tags: plainTags,
           tagsHlc:
-            JSON.stringify(params.tags) !== JSON.stringify(existing.tags) ? hlc : existing.tagsHlc,
+            JSON.stringify(plainTags) !== JSON.stringify(existing.tags) ? hlc : existing.tagsHlc,
           updatedHlc: hlc,
         }
       : {
@@ -90,7 +134,7 @@ export class SyncEngine {
           bodyHlc: hlc,
           mood: params.mood,
           moodHlc: hlc,
-          tags: params.tags,
+          tags: plainTags,
           tagsHlc: hlc,
           deletedAt: null,
           deletedHlc: '',
@@ -132,8 +176,9 @@ export class SyncEngine {
     const storage = await this.requireStorage();
     const hlc = await this.mintHlc();
     const now = Date.now();
+    const plain = toPlainJournal(entry);
     const updated: JournalEntry = {
-      ...entry,
+      ...plain,
       deletedAt: now,
       deletedHlc: hlc,
       updatedHlc: hlc,
@@ -145,7 +190,8 @@ export class SyncEngine {
       createdAt: now,
       payload: {
         ...updated,
-        baseHlc: entry.updatedHlc,
+        tags: [...updated.tags],
+        baseHlc: plain.updatedHlc,
       },
     });
     await this.notifyPendingCount();
@@ -168,7 +214,7 @@ export class SyncEngine {
 
     const reminder: Reminder = existing
       ? {
-          ...existing,
+          ...toPlainReminder(existing),
           localDate: params.localDate,
           localDateHlc: params.localDate !== existing.localDate ? hlc : existing.localDateHlc,
           dueTime: params.dueTime,
@@ -221,7 +267,7 @@ export class SyncEngine {
     const hlc = await this.mintHlc();
     const now = Date.now();
     const updated: Reminder = {
-      ...reminder,
+      ...toPlainReminder(reminder),
       deletedAt: now,
       deletedHlc: hlc,
       updatedHlc: hlc,
