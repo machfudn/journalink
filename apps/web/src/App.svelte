@@ -224,15 +224,31 @@
   }
 
   async function applyDateSelection(dateStr: string) {
-    selectedDate = dateStr;
+    if (!storage) {
+      selectedDate = dateStr;
+      return;
+    }
     const dt = parseLocalDate(dateStr);
-    const monthChanged = dt.getFullYear() !== viewYear || dt.getMonth() !== viewMonth;
+    const nextYear = dt.getFullYear();
+    const nextMonth = dt.getMonth();
+    const monthChanged = nextYear !== viewYear || nextMonth !== viewMonth;
+
+    // Fetch new day data BEFORE switching selectedDate so JournalEditor never sees (newDate, oldEntry)
+    const [journalToday, remindersToday, outboxCount] = await Promise.all([
+      storage.getJournalByDate(dateStr),
+      storage.getRemindersByDate(dateStr),
+      storage.countOutbox(),
+    ]);
+
+    selectedDate = dateStr;
+    currentJournal = journalToday;
+    currentReminders = remindersToday;
+    pendingCount = outboxCount;
+
     if (monthChanged) {
-      viewYear = dt.getFullYear();
-      viewMonth = dt.getMonth();
-      await Promise.all([refreshMonthData(viewYear, viewMonth), refreshDayData(dateStr)]);
-    } else {
-      await refreshDayData(dateStr);
+      viewYear = nextYear;
+      viewMonth = nextMonth;
+      await refreshMonthData(nextYear, nextMonth);
     }
   }
 
@@ -275,14 +291,15 @@
     void refreshMonthData(viewYear, viewMonth);
   }
 
-  async function handleSaveJournal(data: { title: string; body: string; mood: Mood | null; tags: string[] }) {
-    await syncEngine.saveJournal({
+  async function handleSaveJournal(data: { title: string; body: string; mood: Mood | null; tags: string[] }): Promise<JournalEntry> {
+    const saved = await syncEngine.saveJournal({
       userId: activeUserId,
       localDate: selectedDate,
       ...data,
     });
     markGlobalCacheDirty();
     await refreshCalendarData();
+    return saved;
   }
 
   function showToast(title: string, body: string) {
@@ -387,6 +404,7 @@
   async function handleLogin(email: string, password: string) {
     const res = await loginApi(email, password, syncEngine.getDeviceId());
     user = res.user;
+    syncEngine.setAuthenticated(true);
     explicitlyLoggedOut = false;
     sessionExpiredNotice = null;
     await storage?.setMeta('loggedOut', '0');
@@ -397,6 +415,7 @@
   async function handleRegister(email: string, password: string, displayName: string) {
     const res = await registerApi(email, password, displayName, syncEngine.getDeviceId());
     user = res.user;
+    syncEngine.setAuthenticated(true);
     explicitlyLoggedOut = false;
     sessionExpiredNotice = null;
     await storage?.setMeta('loggedOut', '0');
@@ -410,6 +429,7 @@
     await storage?.setMeta('loggedOut', '1');
     await logoutApi();
     user = null;
+    syncEngine.setAuthenticated(false);
     syncStatus = 'idle';
   }
 
@@ -422,6 +442,7 @@
         const me = await fetchMeApi();
         if (me) {
           user = me;
+          syncEngine.setAuthenticated(true);
           sessionExpiredNotice = null;
           await syncEngine.syncNow(true);
           await refreshCalendarData();
@@ -502,6 +523,7 @@
       setAuthEventHandlers({
         onSessionExpired: (message) => {
           user = null;
+          syncEngine.setAuthenticated(false);
           syncStatus = 'idle';
           sessionExpiredNotice = message;
         },
@@ -509,6 +531,7 @@
           explicitlyLoggedOut = true;
           sessionExpiredNotice = null;
           user = null;
+          syncEngine.setAuthenticated(false);
           syncStatus = 'idle';
         },
       });
@@ -859,6 +882,7 @@
         onToggleAutoSave={handleToggleAutoSave}
         onSave={handleSaveJournal}
         onDelete={handleDeleteJournal}
+        onFlushSync={() => void syncEngine.flushSyncNow()}
       />
 
       <ReminderList

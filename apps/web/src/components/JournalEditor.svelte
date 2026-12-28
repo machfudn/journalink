@@ -20,8 +20,9 @@
     entry: JournalEntry | null;
     autoSaveEnabled?: boolean;
     onToggleAutoSave?: (enabled: boolean) => void;
-    onSave: (data: { title: string; body: string; mood: Mood | null; tags: string[] }) => Promise<void>;
+    onSave: (data: { title: string; body: string; mood: Mood | null; tags: string[] }) => Promise<JournalEntry | void>;
     onDelete: (entry: JournalEntry) => Promise<void>;
+    onFlushSync?: () => void;
   }
 
   let {
@@ -31,6 +32,7 @@
     onToggleAutoSave,
     onSave,
     onDelete,
+    onFlushSync,
   }: Props = $props();
 
   const MOODS = MOOD_OPTIONS;
@@ -62,6 +64,7 @@
   let loadedDate = '';
   let lastSavedSnapshot = '';
   let lastSavedEntryId: string | null = null;
+  let lastKnownUpdatedHlc = '';
   let isHydrating = false;
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   let activeSavePromise: Promise<void> | null = null;
@@ -113,6 +116,7 @@
 
       loadedDate = date;
       lastSavedEntryId = nextEntry?.id ?? null;
+      lastKnownUpdatedHlc = nextEntry?.updatedHlc ?? '';
       lastSavedSnapshot = buildSnapshot(nextTitle, nextBody, nextMood, nextTags);
     } finally {
       isHydrating = false;
@@ -122,19 +126,38 @@
   $effect(() => {
     const nextDate = localDate;
     const nextId = entry?.id ?? null;
+    const nextHlc = entry?.updatedHlc ?? '';
 
-    // If we just created/updated this same date via autosave, don't reset editor cursor
-    if (nextDate === loadedDate && nextId !== null && (lastSavedEntryId === null || nextId === lastSavedEntryId)) {
-      lastSavedEntryId = nextId;
+    if (nextDate !== loadedDate) {
+      if (loadedDate && autoSaveEnabled) {
+        void flushSave();
+      }
+      hydrateFromEntry(nextDate, entry);
       return;
     }
 
-    // Flush any pending edits for the previous date before hydrating the new date (only when auto-save is ON)
-    if (loadedDate && nextDate !== loadedDate && autoSaveEnabled) {
-      void flushSave();
+    if (entry === null) {
+      // Remote deleted this entry while editor was idle
+      if (lastSavedEntryId !== null && !hasUnsavedChanges()) {
+        hydrateFromEntry(nextDate, null);
+      }
+      return;
     }
 
-    hydrateFromEntry(nextDate, entry);
+    // Echo from our own local auto-save: keep cursor & editor state untouched
+    if (nextId === lastSavedEntryId && nextHlc === lastKnownUpdatedHlc) {
+      return;
+    }
+
+    // Remote pull brought a newer or different entry for the currently open date
+    if (!hasUnsavedChanges()) {
+      hydrateFromEntry(nextDate, entry);
+      return;
+    }
+
+    // User is actively editing: preserve local draft, track remote metadata
+    lastSavedEntryId = nextId;
+    lastKnownUpdatedHlc = nextHlc;
   });
 
   async function performSave(): Promise<void> {
@@ -163,18 +186,27 @@
     saveState = 'saving';
     saveError = null;
     try {
-      await onSave({
+      const saved = await onSave({
         title: trimmedTitle,
         body: currentBody,
         mood,
         tags: [...tags],
       });
+      if (saved) {
+        lastSavedEntryId = saved.id;
+        lastKnownUpdatedHlc = saved.updatedHlc;
+      }
       lastSavedSnapshot = snapshot;
-      saveState = 'saved';
-      if (savedFadeTimer) clearTimeout(savedFadeTimer);
-      savedFadeTimer = setTimeout(() => {
-        if (saveState === 'saved') saveState = 'idle';
-      }, 2400);
+      const latestSnapshot = buildSnapshot(title, body, mood, tags);
+      if (latestSnapshot !== snapshot) {
+        saveState = 'dirty';
+      } else {
+        saveState = 'saved';
+        if (savedFadeTimer) clearTimeout(savedFadeTimer);
+        savedFadeTimer = setTimeout(() => {
+          if (saveState === 'saved') saveState = 'idle';
+        }, 2400);
+      }
     } catch (err) {
       saveState = 'error';
       saveError = err instanceof Error ? err.message : 'Gagal menyimpan otomatis';
@@ -384,6 +416,7 @@
     try {
       await onDelete(entry);
       lastSavedEntryId = null;
+      lastKnownUpdatedHlc = '';
       lastSavedSnapshot = buildSnapshot('', '', null, []);
       confirmingDelete = false;
       focusMode = false;
@@ -405,9 +438,12 @@
   }
 
   function handleBeforeUnload(e: BeforeUnloadEvent) {
-    if (!hasUnsavedChanges()) return;
+    if (!hasUnsavedChanges()) {
+      onFlushSync?.();
+      return;
+    }
     if (autoSaveEnabled) {
-      void flushSave();
+      void flushSave().finally(() => onFlushSync?.());
     } else {
       e.preventDefault();
       e.returnValue = '';
@@ -416,7 +452,9 @@
 
   function handleVisibilityHidden() {
     if (autoSaveEnabled && saveState === 'dirty') {
-      void flushSave();
+      void flushSave().finally(() => onFlushSync?.());
+    } else {
+      onFlushSync?.();
     }
   }
 

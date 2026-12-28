@@ -63,6 +63,8 @@ export class SyncEngine {
   private hlcState: HlcState = createHlc('dev000');
   private deviceId = 'dev000';
   private isSyncing = false;
+  private isAuthenticated = false;
+  private resyncQueued = false;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   onStateChange?: (info: { status: SyncStatus; pendingCount: number; lastSyncedAt: number | null; error?: string }) => void;
@@ -83,6 +85,17 @@ export class SyncEngine {
 
   getDeviceId(): string {
     return this.deviceId;
+  }
+
+  setAuthenticated(value: boolean): void {
+    this.isAuthenticated = value;
+    if (!value) {
+      this.resyncQueued = false;
+      if (this.debounceTimer) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+      }
+    }
   }
 
   private async mintHlc(): Promise<string> {
@@ -312,14 +325,32 @@ export class SyncEngine {
   }
 
   scheduleSync(delayMs = 1800): void {
+    if (!this.isAuthenticated) return;
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = null;
       void this.syncNow();
     }, delayMs);
   }
 
-  async syncNow(isAuthenticated = true): Promise<void> {
-    if (this.isSyncing || !isAuthenticated) return;
+  async flushSyncNow(): Promise<void> {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    if (!this.isAuthenticated) return;
+    await this.syncNow(true);
+  }
+
+  async syncNow(isAuthenticated?: boolean): Promise<void> {
+    if (isAuthenticated !== undefined) {
+      this.isAuthenticated = isAuthenticated;
+    }
+    if (!this.isAuthenticated) return;
+    if (this.isSyncing) {
+      this.resyncQueued = true;
+      return;
+    }
     const storage = await this.requireStorage();
     const pendingCount = await storage.countOutbox();
 
@@ -452,6 +483,14 @@ export class SyncEngine {
       });
     } finally {
       this.isSyncing = false;
+      if (
+        this.resyncQueued &&
+        this.isAuthenticated &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        this.resyncQueued = false;
+        void this.syncNow(true);
+      }
     }
   }
 }
