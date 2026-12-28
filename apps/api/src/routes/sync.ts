@@ -202,13 +202,16 @@ syncRoutes.post('/push', async (c) => {
   const journalIds = Array.from(
     new Set(mutations.filter((m) => m.entityType === 'journal').map((m) => m.payload.id)),
   );
+  const journalDates = Array.from(
+    new Set(mutations.filter((m) => m.entityType === 'journal').map((m) => m.payload.localDate)),
+  );
   const reminderIds = Array.from(
     new Set(mutations.filter((m) => m.entityType === 'reminder').map((m) => m.payload.id)),
   );
 
   const inClause = (items: string[]) => items.map(() => '?').join(',');
 
-  const [seenRes, journalsRes, remindersRes] = await Promise.all([
+  const [seenRes, journalsRes, activeJournalsByDateRes, remindersRes] = await Promise.all([
     db
       .prepare(`SELECT mutation_id FROM processed_mutations WHERE user_id = ? AND mutation_id IN (${inClause(mutationIds)})`)
       .bind(userId, ...mutationIds)
@@ -217,6 +220,14 @@ syncRoutes.post('/push', async (c) => {
       ? db
           .prepare(`SELECT * FROM journal_entries WHERE user_id = ? AND id IN (${inClause(journalIds)})`)
           .bind(userId, ...journalIds)
+          .all<JournalRow>()
+      : Promise.resolve({ results: [] as JournalRow[] }),
+    journalDates.length > 0
+      ? db
+          .prepare(
+            `SELECT * FROM journal_entries WHERE user_id = ? AND deleted_at IS NULL AND local_date IN (${inClause(journalDates)})`,
+          )
+          .bind(userId, ...journalDates)
           .all<JournalRow>()
       : Promise.resolve({ results: [] as JournalRow[] }),
     reminderIds.length > 0
@@ -231,6 +242,15 @@ syncRoutes.post('/push', async (c) => {
   const journalMap = new Map<string, JournalEntry>(
     (journalsRes.results ?? []).map((r) => [r.id, rowToJournal(r)]),
   );
+  const activeJournalByDate = new Map<string, JournalEntry>();
+  for (const row of activeJournalsByDateRes.results ?? []) {
+    const entry = rowToJournal(row);
+    journalMap.set(entry.id, entry);
+    const current = activeJournalByDate.get(entry.localDate);
+    if (!current || entry.updatedHlc > current.updatedHlc) {
+      activeJournalByDate.set(entry.localDate, entry);
+    }
+  }
   const reminderMap = new Map<string, Reminder>(
     (remindersRes.results ?? []).map((r) => [r.id, rowToReminder(r)]),
   );
@@ -255,10 +275,25 @@ syncRoutes.post('/push', async (c) => {
     seenSet.add(mutation.mutationId);
 
     if (mutation.entityType === 'journal') {
-      const existing = journalMap.get(mutation.payload.id) ?? null;
-      const result = mergeJournalEntry(existing, mutation.payload, userId, nowMs);
+      const existingById = journalMap.get(mutation.payload.id) ?? null;
+      const existingByDate =
+        !existingById && mutation.payload.deletedAt === null
+          ? (activeJournalByDate.get(mutation.payload.localDate) ?? null)
+          : null;
+      const existing = existingById ?? existingByDate;
+      const incoming =
+        existingByDate
+          ? { ...mutation.payload, id: existingByDate.id }
+          : mutation.payload;
+
+      const result = mergeJournalEntry(existing, incoming, userId, nowMs);
       if (result.changed) {
         journalMap.set(result.merged.id, result.merged);
+        if (result.merged.deletedAt === null) {
+          activeJournalByDate.set(result.merged.localDate, result.merged);
+        } else if (activeJournalByDate.get(result.merged.localDate)?.id === result.merged.id) {
+          activeJournalByDate.delete(result.merged.localDate);
+        }
         pendingWrites.push({ kind: 'journal', data: { merged: result.merged } });
       }
       if (result.conflictSnapshot) {
