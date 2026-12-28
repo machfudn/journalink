@@ -217,6 +217,22 @@ export class IndexedDbStorage implements StorageAdapter {
     return this.getDb().count('outbox');
   }
 
+  async clearSyncedDataExcept(keepJournalIds: string[], keepReminderIds: string[]): Promise<void> {
+    const db = this.getDb();
+    const keepJ = new Set(keepJournalIds);
+    const keepR = new Set(keepReminderIds);
+    const tx = db.transaction(['journals', 'reminders'], 'readwrite');
+    const [jKeys, rKeys] = await Promise.all([
+      tx.objectStore('journals').getAllKeys(),
+      tx.objectStore('reminders').getAllKeys(),
+    ]);
+    await Promise.all([
+      ...jKeys.filter((id) => !keepJ.has(id)).map((id) => tx.objectStore('journals').delete(id)),
+      ...rKeys.filter((id) => !keepR.has(id)).map((id) => tx.objectStore('reminders').delete(id)),
+    ]);
+    await tx.done;
+  }
+
   async clearUserData(): Promise<void> {
     const db = this.getDb();
     const tx = db.transaction(['journals', 'reminders', 'conflicts', 'outbox'], 'readwrite');

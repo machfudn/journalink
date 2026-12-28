@@ -369,6 +369,23 @@ export class SqliteStorage implements StorageAdapter {
     return Number(res.values?.[0]?.cnt ?? 0);
   }
 
+  async clearSyncedDataExcept(keepJournalIds: string[], keepReminderIds: string[]): Promise<void> {
+    const db = this.getDb();
+    if (keepJournalIds.length === 0) {
+      await db.run('DELETE FROM journals');
+    } else {
+      const placeholders = keepJournalIds.map(() => '?').join(',');
+      await db.run(`DELETE FROM journals WHERE id NOT IN (${placeholders})`, keepJournalIds);
+    }
+
+    if (keepReminderIds.length === 0) {
+      await db.run('DELETE FROM reminders');
+    } else {
+      const placeholders = keepReminderIds.map(() => '?').join(',');
+      await db.run(`DELETE FROM reminders WHERE id NOT IN (${placeholders})`, keepReminderIds);
+    }
+  }
+
   async clearUserData(): Promise<void> {
     await this.getDb().execute(`
       DELETE FROM journals;

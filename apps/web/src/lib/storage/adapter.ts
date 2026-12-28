@@ -35,6 +35,9 @@ export interface StorageAdapter {
   removeOutbox(mutationIds: string[]): Promise<void>;
   countOutbox(): Promise<number>;
 
+  // Clear synced journals/reminders while keeping IDs with pending outbox mutations
+  clearSyncedDataExcept(keepJournalIds: string[], keepReminderIds: string[]): Promise<void>;
+
   // Full clear on logout (optional)
   clearUserData(): Promise<void>;
 }

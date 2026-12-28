@@ -179,6 +179,10 @@ export class SyncEngine {
     const plain = toPlainJournal(entry);
     const updated: JournalEntry = {
       ...plain,
+      title: '',
+      body: '',
+      mood: null,
+      tags: [],
       deletedAt: now,
       deletedHlc: hlc,
       updatedHlc: hlc,
@@ -190,7 +194,7 @@ export class SyncEngine {
       createdAt: now,
       payload: {
         ...updated,
-        tags: [...updated.tags],
+        tags: [],
         baseHlc: plain.updatedHlc,
       },
     });
@@ -268,6 +272,8 @@ export class SyncEngine {
     const now = Date.now();
     const updated: Reminder = {
       ...toPlainReminder(reminder),
+      title: '',
+      notes: '',
       deletedAt: now,
       deletedHlc: hlc,
       updatedHlc: hlc,
@@ -354,9 +360,25 @@ export class SyncEngine {
       let cursor = Number((await storage.getMeta('pullCursor')) ?? '0');
       let hasMore = true;
       let pulledReminders = false;
+      let didReset = false;
 
       while (hasMore) {
         const pullRes = await pullSyncApi(cursor, 200);
+
+        if (pullRes.resetRequired && !didReset) {
+          didReset = true;
+          const pendingOutbox = await storage.getOutbox(1000);
+          const keepJournalIds = pendingOutbox
+            .filter((m) => m.entityType === 'journal')
+            .map((m) => m.payload.id);
+          const keepReminderIds = pendingOutbox
+            .filter((m) => m.entityType === 'reminder')
+            .map((m) => m.payload.id);
+          await storage.clearSyncedDataExcept(keepJournalIds, keepReminderIds);
+          cursor = 0;
+          await storage.setMeta('pullCursor', '0');
+          continue;
+        }
 
         if (pullRes.journalEntries.length > 0) {
           const remoteIds = pullRes.journalEntries.map((r) => r.id);
