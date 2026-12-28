@@ -102,7 +102,7 @@ describe('mergeJournalEntry', () => {
     expect(result.conflictSnapshot?.losingTitle).toBe('Judul Awal');
   });
 
-  it('preserves soft delete tombstone when incoming delete HLC is newer', () => {
+  it('preserves soft delete tombstone and scrubs payload when incoming delete HLC is newer', () => {
     const incoming: JournalMutationPayload = {
       ...baseEntry,
       deletedAt: 1700000005000,
@@ -113,7 +113,30 @@ describe('mergeJournalEntry', () => {
 
     const result = mergeJournalEntry(baseEntry, incoming, 'u1', 1700000005000);
     expect(result.merged.deletedAt).toBe(1700000005000);
+    expect(result.merged.title).toBe('');
+    expect(result.merged.body).toBe('');
+    expect(result.merged.mood).toBeNull();
+    expect(result.merged.tags).toEqual([]);
+    expect(result.merged.titleHlc).toBe(baseEntry.titleHlc);
+    expect(result.merged.bodyHlc).toBe(baseEntry.bodyHlc);
     expect(result.conflictSnapshot).toBeNull();
+  });
+
+  it('scrubs payload immediately when inserting a new deleted journal tombstone', () => {
+    const incoming: JournalMutationPayload = {
+      ...baseEntry,
+      id: 'j_deleted_new',
+      deletedAt: 1700000005000,
+      deletedHlc: '1700000005000-0000-mob01',
+      updatedHlc: '1700000005000-0000-mob01',
+    };
+
+    const result = mergeJournalEntry(null, incoming, 'u1', 1700000005000);
+    expect(result.merged.deletedAt).toBe(1700000005000);
+    expect(result.merged.title).toBe('');
+    expect(result.merged.body).toBe('');
+    expect(result.merged.mood).toBeNull();
+    expect(result.merged.tags).toEqual([]);
   });
 });
 
@@ -150,5 +173,48 @@ describe('mergeReminder', () => {
     expect(merged.changed).toBe(true);
     expect(merged.merged.dueTime).toBe('14:30');
     expect(merged.merged.completedAt).toBe(1700000002000);
+  });
+
+  it('scrubs reminder title and notes immediately when soft-deleted', () => {
+    const existing = mergeReminder(
+      null,
+      {
+        id: 'r2',
+        localDate: '2026-12-28',
+        localDateHlc: '1700000001000-0000-web01',
+        dueTime: '10:00',
+        dueTimeHlc: '1700000001000-0000-web01',
+        title: 'Meeting rahasia',
+        titleHlc: '1700000001000-0000-web01',
+        notes: 'Detail penting',
+        notesHlc: '1700000001000-0000-web01',
+        completedAt: null,
+        completedHlc: '',
+        deletedAt: null,
+        deletedHlc: '',
+        updatedHlc: '1700000001000-0000-web01',
+        createdAt: 1700000001000,
+      },
+      'u1',
+      1700000001000,
+    ).merged;
+
+    const deleted = mergeReminder(
+      existing,
+      {
+        ...existing,
+        deletedAt: 1700000005000,
+        deletedHlc: '1700000005000-0000-mob01',
+        updatedHlc: '1700000005000-0000-mob01',
+      },
+      'u1',
+      1700000005000,
+    );
+
+    expect(deleted.changed).toBe(true);
+    expect(deleted.merged.deletedAt).toBe(1700000005000);
+    expect(deleted.merged.title).toBe('');
+    expect(deleted.merged.notes).toBe('');
+    expect(deleted.merged.titleHlc).toBe(existing.titleHlc);
   });
 });

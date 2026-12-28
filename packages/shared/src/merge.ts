@@ -34,18 +34,19 @@ export function mergeJournalEntry(
   nowMs = Date.now(),
 ): JournalMergeResult {
   if (!existing) {
+    const isDeleted = incoming.deletedAt !== null;
     return {
       merged: {
         id: incoming.id,
         userId,
         localDate: incoming.localDate,
-        title: incoming.title,
+        title: isDeleted ? '' : incoming.title,
         titleHlc: incoming.titleHlc,
-        body: incoming.body,
+        body: isDeleted ? '' : incoming.body,
         bodyHlc: incoming.bodyHlc,
-        mood: incoming.mood,
+        mood: isDeleted ? null : incoming.mood,
         moodHlc: incoming.moodHlc,
-        tags: incoming.tags,
+        tags: isDeleted ? [] : incoming.tags,
         tagsHlc: incoming.tagsHlc,
         deletedAt: incoming.deletedAt,
         deletedHlc: incoming.deletedHlc,
@@ -143,6 +144,17 @@ export function mergeJournalEntry(
     changed = true;
   }
 
+  // Immediate payload scrubbing for tombstones (keep HLCs intact for LWW ordering)
+  if (deletedAt !== null) {
+    if (title !== '' || body !== '' || mood !== null || tags.length > 0) {
+      changed = true;
+    }
+    title = '';
+    body = '';
+    mood = null;
+    tags = [];
+  }
+
   return {
     merged: {
       ...existing,
@@ -173,6 +185,7 @@ export function mergeReminder(
   nowMs = Date.now(),
 ): ReminderMergeResult {
   if (!existing) {
+    const isDeleted = incoming.deletedAt !== null;
     return {
       merged: {
         id: incoming.id,
@@ -181,9 +194,9 @@ export function mergeReminder(
         localDateHlc: incoming.localDateHlc,
         dueTime: incoming.dueTime,
         dueTimeHlc: incoming.dueTimeHlc,
-        title: incoming.title,
+        title: isDeleted ? '' : incoming.title,
         titleHlc: incoming.titleHlc,
-        notes: incoming.notes,
+        notes: isDeleted ? '' : incoming.notes,
         notesHlc: incoming.notesHlc,
         completedAt: incoming.completedAt,
         completedHlc: incoming.completedHlc,
@@ -245,6 +258,15 @@ export function mergeReminder(
   const updatedHlc = maxHlc(existing.updatedHlc, incoming.updatedHlc);
   if (compareHlc(updatedHlc, existing.updatedHlc) > 0) {
     changed = true;
+  }
+
+  // Immediate payload scrubbing for tombstones (keep HLCs intact for LWW ordering)
+  if (deletedAt !== null) {
+    if (title !== '' || notes !== '') {
+      changed = true;
+    }
+    title = '';
+    notes = '';
   }
 
   return {

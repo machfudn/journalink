@@ -123,6 +123,7 @@ export interface SyncPullResponse {
   conflictSnapshots: ConflictSnapshot[];
   nextCursor: number;
   hasMore: boolean;
+  resetRequired?: boolean;
 }
 
 export interface AuthUser {
