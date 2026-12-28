@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -88,13 +90,6 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/upload.jks"
 
-      - name: Collect release artifacts and SHA256 checksums
-        run: |
-          mkdir -p release-artifacts
-          find apps/web/android/app/build/outputs -type f \( -name "*.apk" -o -name "*.aab" \) -exec cp {} release-artifacts/ \;
-          cd release-artifacts
-          sha256sum * > SHA256SUMS.txt
-
       - name: Resolve release tag
         id: release_tag
         env:
@@ -108,6 +103,41 @@ jobs:
             echo "tag=" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Collect release artifacts and SHA256 checksums
+        env:
+          TAG: ${{ steps.release_tag.outputs.tag }}
+        run: |
+          VERSION_LABEL="${TAG:-dev}"
+          mkdir -p release-artifacts
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              *-release.apk)
+                cp "$file" "release-artifacts/journalink-${VERSION_LABEL}.apk"
+                ;;
+              *-release.aab)
+                cp "$file" "release-artifacts/journalink-${VERSION_LABEL}.aab"
+                ;;
+              *-debug.apk)
+                cp "$file" "release-artifacts/journalink-${VERSION_LABEL}-debug.apk"
+                ;;
+              *)
+                cp "$file" "release-artifacts/$(basename "$file")"
+                ;;
+            esac
+          done < <(find apps/web/android/app/build/outputs -type f \( -name "*.apk" -o -name "*.aab" \) -print0)
+          cd release-artifacts
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Generate release notes
+        env:
+          TAG: ${{ steps.release_tag.outputs.tag }}
+        run: |
+          node scripts/generate-release-notes.mjs \
+            --tag "${TAG:-dev}" \
+            --repo "${{ github.repository }}" \
+            --artifacts-dir release-artifacts \
+            --out release-notes.md
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -118,6 +148,7 @@ jobs:
         if: ${{ steps.release_tag.outputs.tag != '' }}
         uses: softprops/action-gh-release@v3
         with:
+          name: Journalink Mobile ${{ steps.release_tag.outputs.tag }}
           tag_name: ${{ steps.release_tag.outputs.tag }}
+          body_path: release-notes.md
           files: release-artifacts/*
-          generate_release_notes: true
