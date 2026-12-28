@@ -9,16 +9,20 @@ export interface StorageAdapter {
 
   // Journal entries
   getJournalByDate(localDate: string): Promise<JournalEntry | null>;
+  getJournalsByIds(ids: string[]): Promise<JournalEntry[]>;
   getJournalsInRange(startDate: string, endDate: string): Promise<JournalEntry[]>;
   getAllActiveJournals(): Promise<JournalEntry[]>;
   upsertJournal(entry: JournalEntry): Promise<void>;
+  upsertJournalsBatch(entries: JournalEntry[]): Promise<void>;
 
   // Reminders
   getRemindersByDate(localDate: string): Promise<Reminder[]>;
+  getRemindersByIds(ids: string[]): Promise<Reminder[]>;
   getRemindersInRange(startDate: string, endDate: string): Promise<Reminder[]>;
   getAllActiveReminders(): Promise<Reminder[]>;
   getUpcomingActiveReminders(): Promise<Reminder[]>;
   upsertReminder(reminder: Reminder): Promise<void>;
+  upsertRemindersBatch(reminders: Reminder[]): Promise<void>;
 
   // Conflict snapshots
   getUnresolvedConflicts(): Promise<ConflictSnapshot[]>;

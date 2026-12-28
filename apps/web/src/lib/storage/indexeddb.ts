@@ -10,12 +10,12 @@ interface JournalinkDB extends DBSchema {
   journals: {
     key: string;
     value: JournalEntry;
-    indexes: { by_date: string };
+    indexes: { by_date: string; by_server_seq: number };
   };
   reminders: {
     key: string;
     value: Reminder;
-    indexes: { by_date: string };
+    indexes: { by_date: string; by_server_seq: number };
   };
   conflicts: {
     key: string;
@@ -34,17 +34,29 @@ export class IndexedDbStorage implements StorageAdapter {
 
   async init(): Promise<void> {
     if (this.db) return;
-    this.db = await openDB<JournalinkDB>('journalink-local', 1, {
-      upgrade(db) {
-        db.createObjectStore('meta', { keyPath: 'key' });
-        const journals = db.createObjectStore('journals', { keyPath: 'id' });
-        journals.createIndex('by_date', 'localDate');
-        const reminders = db.createObjectStore('reminders', { keyPath: 'id' });
-        reminders.createIndex('by_date', 'localDate');
-        const conflicts = db.createObjectStore('conflicts', { keyPath: 'id' });
-        conflicts.createIndex('by_date', 'localDate');
-        const outbox = db.createObjectStore('outbox', { keyPath: 'mutationId' });
-        outbox.createIndex('by_created', 'createdAt');
+    this.db = await openDB<JournalinkDB>('journalink-local', 2, {
+      upgrade(db, oldVersion, _newVersion, tx) {
+        if (oldVersion < 1) {
+          db.createObjectStore('meta', { keyPath: 'key' });
+          const journals = db.createObjectStore('journals', { keyPath: 'id' });
+          journals.createIndex('by_date', 'localDate');
+          const reminders = db.createObjectStore('reminders', { keyPath: 'id' });
+          reminders.createIndex('by_date', 'localDate');
+          const conflicts = db.createObjectStore('conflicts', { keyPath: 'id' });
+          conflicts.createIndex('by_date', 'localDate');
+          const outbox = db.createObjectStore('outbox', { keyPath: 'mutationId' });
+          outbox.createIndex('by_created', 'createdAt');
+        }
+        if (oldVersion < 2) {
+          const journals = tx.objectStore('journals');
+          if (!journals.indexNames.contains('by_server_seq')) {
+            journals.createIndex('by_server_seq', 'serverSeq');
+          }
+          const reminders = tx.objectStore('reminders');
+          if (!reminders.indexNames.contains('by_server_seq')) {
+            reminders.createIndex('by_server_seq', 'serverSeq');
+          }
+        }
       },
     });
   }
@@ -68,6 +80,14 @@ export class IndexedDbStorage implements StorageAdapter {
     return all.find((j) => j.deletedAt === null) ?? null;
   }
 
+  async getJournalsByIds(ids: string[]): Promise<JournalEntry[]> {
+    if (ids.length === 0) return [];
+    const tx = this.getDb().transaction('journals', 'readonly');
+    const results = await Promise.all(ids.map((id) => tx.store.get(id)));
+    await tx.done;
+    return results.filter((j): j is JournalEntry => j !== undefined);
+  }
+
   async getJournalsInRange(startDate: string, endDate: string): Promise<JournalEntry[]> {
     const range = IDBKeyRange.bound(startDate, endDate);
     const all = await this.getDb().getAllFromIndex('journals', 'by_date', range);
@@ -87,11 +107,33 @@ export class IndexedDbStorage implements StorageAdapter {
     await this.getDb().put('journals', plain);
   }
 
+  async upsertJournalsBatch(entries: JournalEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    const tx = this.getDb().transaction('journals', 'readwrite');
+    await Promise.all(
+      entries.map((entry) =>
+        tx.store.put({
+          ...entry,
+          tags: Array.from(entry.tags ?? [], String),
+        }),
+      ),
+    );
+    await tx.done;
+  }
+
   async getRemindersByDate(localDate: string): Promise<Reminder[]> {
     const all = await this.getDb().getAllFromIndex('reminders', 'by_date', localDate);
     return all
       .filter((r) => r.deletedAt === null)
       .sort((a, b) => a.dueTime.localeCompare(b.dueTime));
+  }
+
+  async getRemindersByIds(ids: string[]): Promise<Reminder[]> {
+    if (ids.length === 0) return [];
+    const tx = this.getDb().transaction('reminders', 'readonly');
+    const results = await Promise.all(ids.map((id) => tx.store.get(id)));
+    await tx.done;
+    return results.filter((r): r is Reminder => r !== undefined);
   }
 
   async getRemindersInRange(startDate: string, endDate: string): Promise<Reminder[]> {
@@ -114,6 +156,13 @@ export class IndexedDbStorage implements StorageAdapter {
 
   async upsertReminder(reminder: Reminder): Promise<void> {
     await this.getDb().put('reminders', { ...reminder });
+  }
+
+  async upsertRemindersBatch(reminders: Reminder[]): Promise<void> {
+    if (reminders.length === 0) return;
+    const tx = this.getDb().transaction('reminders', 'readwrite');
+    await Promise.all(reminders.map((r) => tx.store.put({ ...r })));
+    await tx.done;
   }
 
   async getUnresolvedConflicts(): Promise<ConflictSnapshot[]> {

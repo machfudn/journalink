@@ -37,6 +37,7 @@ export class SqliteStorage implements StorageAdapter {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_j_date ON journals(local_date);
+      CREATE INDEX IF NOT EXISTS idx_j_active_date ON journals(local_date) WHERE deleted_at IS NULL;
 
       CREATE TABLE IF NOT EXISTS reminders (
         id TEXT PRIMARY KEY,
@@ -58,6 +59,8 @@ export class SqliteStorage implements StorageAdapter {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_r_date ON reminders(local_date);
+      CREATE INDEX IF NOT EXISTS idx_r_active_date ON reminders(local_date) WHERE deleted_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_r_upcoming ON reminders(local_date, due_time) WHERE deleted_at IS NULL AND completed_at IS NULL;
 
       CREATE TABLE IF NOT EXISTS conflicts (
         id TEXT PRIMARY KEY,
@@ -73,6 +76,7 @@ export class SqliteStorage implements StorageAdapter {
         server_seq INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_c_unresolved ON conflicts(created_at DESC) WHERE resolved_at IS NULL;
 
       CREATE TABLE IF NOT EXISTS outbox (
         mutation_id TEXT PRIMARY KEY,
@@ -80,6 +84,7 @@ export class SqliteStorage implements StorageAdapter {
         payload_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at ASC);
     `);
   }
 
@@ -159,6 +164,21 @@ export class SqliteStorage implements StorageAdapter {
     return row ? this.mapJournal(row) : null;
   }
 
+  async getJournalsByIds(ids: string[]): Promise<JournalEntry[]> {
+    if (ids.length === 0) return [];
+    const results: JournalEntry[] = [];
+    for (let i = 0; i < ids.length; i += 400) {
+      const chunk = ids.slice(i, i + 400);
+      const placeholders = chunk.map(() => '?').join(',');
+      const res = await this.getDb().query(
+        `SELECT * FROM journals WHERE id IN (${placeholders})`,
+        chunk,
+      );
+      for (const r of res.values ?? []) results.push(this.mapJournal(r));
+    }
+    return results;
+  }
+
   async getJournalsInRange(startDate: string, endDate: string): Promise<JournalEntry[]> {
     const res = await this.getDb().query(
       'SELECT * FROM journals WHERE local_date >= ? AND local_date <= ? AND deleted_at IS NULL',
@@ -173,8 +193,12 @@ export class SqliteStorage implements StorageAdapter {
   }
 
   async upsertJournal(e: JournalEntry): Promise<void> {
-    await this.getDb().run(
-      `INSERT INTO journals (
+    await this.upsertJournalsBatch([e]);
+  }
+
+  async upsertJournalsBatch(entries: JournalEntry[]): Promise<void> {
+    if (entries.length === 0) return;
+    const sql = `INSERT INTO journals (
         id, user_id, local_date, title, title_hlc, body, body_hlc,
         mood, mood_hlc, tags_json, tags_hlc, deleted_at, deleted_hlc,
         updated_hlc, server_seq, created_at
@@ -184,13 +208,16 @@ export class SqliteStorage implements StorageAdapter {
         body = excluded.body, body_hlc = excluded.body_hlc, mood = excluded.mood,
         mood_hlc = excluded.mood_hlc, tags_json = excluded.tags_json, tags_hlc = excluded.tags_hlc,
         deleted_at = excluded.deleted_at, deleted_hlc = excluded.deleted_hlc,
-        updated_hlc = excluded.updated_hlc, server_seq = excluded.server_seq`,
-      [
+        updated_hlc = excluded.updated_hlc, server_seq = excluded.server_seq`;
+    const statements = entries.map((e) => ({
+      statement: sql,
+      values: [
         e.id, e.userId, e.localDate, e.title, e.titleHlc, e.body, e.bodyHlc,
         e.mood, e.moodHlc, JSON.stringify(e.tags), e.tagsHlc, e.deletedAt, e.deletedHlc,
         e.updatedHlc, e.serverSeq, e.createdAt,
       ],
-    );
+    }));
+    await this.getDb().executeSet(statements, true);
   }
 
   async getRemindersByDate(localDate: string): Promise<Reminder[]> {
@@ -199,6 +226,21 @@ export class SqliteStorage implements StorageAdapter {
       [localDate],
     );
     return (res.values ?? []).map((r) => this.mapReminder(r));
+  }
+
+  async getRemindersByIds(ids: string[]): Promise<Reminder[]> {
+    if (ids.length === 0) return [];
+    const results: Reminder[] = [];
+    for (let i = 0; i < ids.length; i += 400) {
+      const chunk = ids.slice(i, i + 400);
+      const placeholders = chunk.map(() => '?').join(',');
+      const res = await this.getDb().query(
+        `SELECT * FROM reminders WHERE id IN (${placeholders})`,
+        chunk,
+      );
+      for (const r of res.values ?? []) results.push(this.mapReminder(r));
+    }
+    return results;
   }
 
   async getRemindersInRange(startDate: string, endDate: string): Promise<Reminder[]> {
@@ -218,14 +260,18 @@ export class SqliteStorage implements StorageAdapter {
 
   async getUpcomingActiveReminders(): Promise<Reminder[]> {
     const res = await this.getDb().query(
-      'SELECT * FROM reminders WHERE deleted_at IS NULL AND completed_at IS NULL',
+      'SELECT * FROM reminders WHERE deleted_at IS NULL AND completed_at IS NULL ORDER BY local_date ASC, due_time ASC',
     );
     return (res.values ?? []).map((r) => this.mapReminder(r));
   }
 
   async upsertReminder(r: Reminder): Promise<void> {
-    await this.getDb().run(
-      `INSERT INTO reminders (
+    await this.upsertRemindersBatch([r]);
+  }
+
+  async upsertRemindersBatch(reminders: Reminder[]): Promise<void> {
+    if (reminders.length === 0) return;
+    const sql = `INSERT INTO reminders (
         id, user_id, local_date, local_date_hlc, due_time, due_time_hlc,
         title, title_hlc, notes, notes_hlc, completed_at, completed_hlc,
         deleted_at, deleted_hlc, updated_hlc, server_seq, created_at
@@ -237,13 +283,16 @@ export class SqliteStorage implements StorageAdapter {
         notes = excluded.notes, notes_hlc = excluded.notes_hlc,
         completed_at = excluded.completed_at, completed_hlc = excluded.completed_hlc,
         deleted_at = excluded.deleted_at, deleted_hlc = excluded.deleted_hlc,
-        updated_hlc = excluded.updated_hlc, server_seq = excluded.server_seq`,
-      [
+        updated_hlc = excluded.updated_hlc, server_seq = excluded.server_seq`;
+    const statements = reminders.map((r) => ({
+      statement: sql,
+      values: [
         r.id, r.userId, r.localDate, r.localDateHlc, r.dueTime, r.dueTimeHlc,
         r.title, r.titleHlc, r.notes, r.notesHlc, r.completedAt, r.completedHlc,
         r.deletedAt, r.deletedHlc, r.updatedHlc, r.serverSeq, r.createdAt,
       ],
-    );
+    }));
+    await this.getDb().executeSet(statements, true);
   }
 
   async getUnresolvedConflicts(): Promise<ConflictSnapshot[]> {
