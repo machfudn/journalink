@@ -13,6 +13,7 @@ export interface AuthContext {
 export type AppVariables = {
   auth: AuthContext;
   requestOrigin: string | null;
+  selfOrigin: string | null;
   allowedOrigins: Set<string>;
 };
 
