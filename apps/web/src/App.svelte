@@ -30,7 +30,14 @@
   } from './lib/date.js';
   import { getStorage, type StorageAdapter } from './lib/storage/index.js';
   import { syncEngine, type SyncStatus } from './lib/sync/engine.js';
-  import { fetchMeApi, loginApi, logoutApi, registerApi, tryRefreshSession } from './lib/sync/api.js';
+  import {
+    fetchMeApi,
+    loginApi,
+    logoutApi,
+    registerApi,
+    setAuthEventHandlers,
+    tryRefreshSession,
+  } from './lib/sync/api.js';
   import { checkDueWebReminders, requestWebNotificationPermission } from './lib/notify/web.js';
   import SyncStatusPill from './components/SyncStatusPill.svelte';
   import MonthGrid from './components/MonthGrid.svelte';
@@ -72,6 +79,9 @@
   let monthIndicators = $state<Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }>>({});
   let conflicts = $state<ConflictSnapshot[]>([]);
   let activeToast = $state<{ title: string; body: string } | null>(null);
+  let sessionExpiredNotice = $state<string | null>(null);
+  let explicitlyLoggedOut = false;
+  let isRestoringSession = false;
 
   const activeUserId = $derived(user?.id ?? 'local');
   const activityIndex = $derived(buildActivityIndex(allJournals, allReminders));
@@ -285,6 +295,9 @@
   async function handleLogin(email: string, password: string) {
     const res = await loginApi(email, password, syncEngine.getDeviceId());
     user = res.user;
+    explicitlyLoggedOut = false;
+    sessionExpiredNotice = null;
+    await storage?.setMeta('loggedOut', '0');
     await syncEngine.syncNow(true);
     await refreshCalendarData();
   }
@@ -292,14 +305,39 @@
   async function handleRegister(email: string, password: string, displayName: string) {
     const res = await registerApi(email, password, displayName, syncEngine.getDeviceId());
     user = res.user;
+    explicitlyLoggedOut = false;
+    sessionExpiredNotice = null;
+    await storage?.setMeta('loggedOut', '0');
     await syncEngine.syncNow(true);
     await refreshCalendarData();
   }
 
   async function handleLogout() {
+    explicitlyLoggedOut = true;
+    sessionExpiredNotice = null;
+    await storage?.setMeta('loggedOut', '1');
     await logoutApi();
     user = null;
     syncStatus = 'idle';
+  }
+
+  async function restoreSessionIfNeeded() {
+    if (user || explicitlyLoggedOut || isRestoringSession || !navigator.onLine) return;
+    isRestoringSession = true;
+    try {
+      const ok = await tryRefreshSession({ notifyOnFail: false });
+      if (ok) {
+        const me = await fetchMeApi();
+        if (me) {
+          user = me;
+          sessionExpiredNotice = null;
+          await syncEngine.syncNow(true);
+          await refreshCalendarData();
+        }
+      }
+    } finally {
+      isRestoringSession = false;
+    }
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -348,15 +386,28 @@
         void refreshCalendarData();
       };
 
+      const savedLoggedOut = await storage.getMeta('loggedOut');
+      explicitlyLoggedOut = savedLoggedOut === '1';
+
+      setAuthEventHandlers({
+        onSessionExpired: (message) => {
+          user = null;
+          syncStatus = 'idle';
+          sessionExpiredNotice = message;
+        },
+        onRemoteLogout: () => {
+          explicitlyLoggedOut = true;
+          sessionExpiredNotice = null;
+          user = null;
+          syncStatus = 'idle';
+        },
+      });
+
       await refreshCalendarData();
 
       // Silent session restore when online
       if (navigator.onLine) {
-        const ok = await tryRefreshSession();
-        if (ok) {
-          user = await fetchMeApi();
-          if (user) await syncEngine.syncNow(true);
-        }
+        await restoreSessionIfNeeded();
       } else {
         syncStatus = 'offline';
       }
@@ -373,32 +424,48 @@
         });
       }, 20_000);
 
-      // Network reconnect triggers (Web + Capacitor Android)
+      // Network reconnect & tab focus triggers (Web + Capacitor Android)
       const onOnline = () => {
         if (user) void syncEngine.syncNow(true);
-        else syncStatus = 'idle';
+        else {
+          syncStatus = 'idle';
+          void restoreSessionIfNeeded();
+        }
       };
       const onOffline = () => {
         syncStatus = 'offline';
       };
+      const onVisibilityChange = () => {
+        if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+        if (user) void syncEngine.syncNow(true);
+        else void restoreSessionIfNeeded();
+      };
       window.addEventListener('online', onOnline);
       window.addEventListener('offline', onOffline);
+      document.addEventListener('visibilitychange', onVisibilityChange);
 
       let netHandle: { remove: () => Promise<void> } | null = null;
       let appHandle: { remove: () => Promise<void> } | null = null;
       if (Capacitor.isNativePlatform()) {
         netHandle = await Network.addListener('networkStatusChange', (status) => {
-          if (status.connected && user) void syncEngine.syncNow(true);
-          else if (!status.connected) syncStatus = 'offline';
+          if (status.connected) {
+            if (user) void syncEngine.syncNow(true);
+            else void restoreSessionIfNeeded();
+          } else {
+            syncStatus = 'offline';
+          }
         });
         appHandle = await CapApp.addListener('appStateChange', ({ isActive }) => {
-          if (isActive && user) void syncEngine.syncNow(true);
+          if (!isActive || !navigator.onLine) return;
+          if (user) void syncEngine.syncNow(true);
+          else void restoreSessionIfNeeded();
         });
       }
 
       cleanupNetwork = () => {
         window.removeEventListener('online', onOnline);
         window.removeEventListener('offline', onOffline);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
         void netHandle?.remove();
         void appHandle?.remove();
       };
@@ -509,6 +576,38 @@
       {/if}
     </div>
   </header>
+
+  {#if sessionExpiredNotice}
+    <div
+      role="status"
+      aria-live="polite"
+      class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm"
+      style="border-color: var(--accent-amber); background: var(--accent-amber-soft); color: var(--ink-primary);"
+    >
+      <div class="flex items-center gap-2.5">
+        <AlertTriangle class="h-4 w-4 shrink-0" style="color: var(--accent-amber);" />
+        <span>{sessionExpiredNotice}</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          onclick={() => (showAuthModal = true)}
+          class="focus-ring rounded-full px-3 py-1 text-xs font-medium cursor-pointer"
+          style="background: var(--ink-primary); color: var(--bg-surface);"
+        >
+          Login ulang
+        </button>
+        <button
+          type="button"
+          onclick={() => (sessionExpiredNotice = null)}
+          class="focus-ring rounded-full border px-2.5 py-1 text-xs cursor-pointer"
+          style="border-color: var(--border-hairline); color: var(--ink-secondary);"
+        >
+          Nanti
+        </button>
+      </div>
+    </div>
+  {/if}
 
   <!-- Main Workspace -->
   <div class="grid gap-6 lg:grid-cols-[minmax(330px,420px)_1fr]">

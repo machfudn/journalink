@@ -11,7 +11,7 @@ import {
 } from '@journalink/shared';
 import { getStorage, type StorageAdapter } from '../storage/index.js';
 import { rescheduleNativeReminders } from '../notify/native.js';
-import { pullSyncApi, pushSyncApi, resolveConflictApi } from './api.js';
+import { pullSyncApi, pushSyncApi, resolveConflictApi, SessionExpiredError } from './api.js';
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
 
@@ -392,8 +392,16 @@ export class SyncEngine {
       this.onStateChange?.({ status: 'idle', pendingCount: remaining, lastSyncedAt: now });
       this.onDataUpdated?.();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi';
       const remaining = await storage.countOutbox();
+      if (err instanceof SessionExpiredError) {
+        this.onStateChange?.({
+          status: 'idle',
+          pendingCount: remaining,
+          lastSyncedAt: lastStr ? Number(lastStr) : null,
+        });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi';
       this.onStateChange?.({
         status: 'error',
         pendingCount: remaining,

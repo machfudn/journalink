@@ -25,38 +25,132 @@ function baseHeaders(): Record<string, string> {
   return headers;
 }
 
-let refreshPromise: Promise<boolean> | null = null;
+export type RefreshResult = 'ok' | 'unauthorized' | 'transient_error';
 
-export async function tryRefreshSession(): Promise<boolean> {
+export class SessionExpiredError extends Error {
+  constructor(message = 'Sesi login berakhir. Silakan login ulang.') {
+    super(message);
+    this.name = 'SessionExpiredError';
+  }
+}
+
+interface AuthEventHandlers {
+  onSessionExpired?: (message: string) => void;
+  onRemoteLogout?: () => void;
+}
+
+type AuthBroadcastMessage =
+  | { type: 'REFRESHED'; at: number }
+  | { type: 'LOGGED_OUT'; at: number }
+  | { type: 'SESSION_EXPIRED'; message: string; at: number };
+
+let authHandlers: AuthEventHandlers = {};
+let authChannel: BroadcastChannel | null = null;
+let refreshPromise: Promise<RefreshResult> | null = null;
+
+function ensureAuthChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined' || isNativeAndroid()) return null;
+  if (!authChannel) {
+    authChannel = new BroadcastChannel('journalink_auth');
+    authChannel.onmessage = (event: MessageEvent<AuthBroadcastMessage>) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'LOGGED_OUT') {
+        setAccessToken(null);
+        authHandlers.onRemoteLogout?.();
+      } else if (msg.type === 'SESSION_EXPIRED') {
+        setAccessToken(null);
+        authHandlers.onSessionExpired?.(msg.message);
+      }
+    };
+  }
+  return authChannel;
+}
+
+function broadcastAuth(message: AuthBroadcastMessage): void {
+  try {
+    ensureAuthChannel()?.postMessage(message);
+  } catch {
+    // Ignore broadcast failures on restricted webviews
+  }
+}
+
+export function setAuthEventHandlers(handlers: AuthEventHandlers): void {
+  authHandlers = handlers;
+  ensureAuthChannel();
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && 'locks' in navigator && navigator.locks?.request) {
+    return navigator.locks.request('journalink_auth_refresh', fn);
+  }
+  return fn();
+}
+
+async function performRefreshRequest(attempt = 0): Promise<RefreshResult> {
+  const storedRefresh = await getStoredRefreshToken();
+  const res = await fetch(`${API_BASE}/v1/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Client-Platform': isNativeAndroid() ? 'android' : 'web',
+    },
+    body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {}),
+  });
+
+  if (res.status === 409 && attempt < 1) {
+    await sleep(350);
+    return performRefreshRequest(attempt + 1);
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    setAccessToken(null);
+    await setStoredRefreshToken(null);
+    return 'unauthorized';
+  }
+
+  if (!res.ok) {
+    return 'transient_error';
+  }
+
+  const data = (await res.json()) as AuthResponse;
+  setAccessToken(data.accessToken);
+  if (data.refreshToken) await setStoredRefreshToken(data.refreshToken);
+  broadcastAuth({ type: 'REFRESHED', at: Date.now() });
+  return 'ok';
+}
+
+export async function tryRefreshSessionDetailed(
+  options: { notifyOnFail?: boolean } = {},
+): Promise<RefreshResult> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
     try {
-      const storedRefresh = await getStoredRefreshToken();
-      const res = await fetch(`${API_BASE}/v1/auth/refresh`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Client-Platform': isNativeAndroid() ? 'android' : 'web',
-        },
-        body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {}),
-      });
-      if (!res.ok) {
-        setAccessToken(null);
-        await setStoredRefreshToken(null);
-        return false;
+      const result = await withRefreshLock(() => performRefreshRequest(0));
+      if (result === 'unauthorized' && options.notifyOnFail) {
+        const message = 'Sesi login berakhir. Catatan lokal tetap aman — login ulang untuk sinkronisasi.';
+        broadcastAuth({ type: 'SESSION_EXPIRED', message, at: Date.now() });
+        authHandlers.onSessionExpired?.(message);
       }
-      const data = (await res.json()) as AuthResponse;
-      setAccessToken(data.accessToken);
-      if (data.refreshToken) await setStoredRefreshToken(data.refreshToken);
-      return true;
+      return result;
     } catch {
-      return false;
+      return 'transient_error';
     } finally {
       refreshPromise = null;
     }
   })();
   return refreshPromise;
+}
+
+export async function tryRefreshSession(
+  options: { notifyOnFail?: boolean } = {},
+): Promise<boolean> {
+  return (await tryRefreshSessionDetailed(options)) === 'ok';
 }
 
 async function apiFetch(path: string, init: RequestInit = {}, retryOn401 = true): Promise<Response> {
@@ -69,8 +163,14 @@ async function apiFetch(path: string, init: RequestInit = {}, retryOn401 = true)
     },
   });
 
-  if (res.status === 401 && retryOn401 && (await tryRefreshSession())) {
-    return apiFetch(path, init, false);
+  if (res.status === 401 && retryOn401) {
+    const refreshResult = await tryRefreshSessionDetailed({ notifyOnFail: true });
+    if (refreshResult === 'ok') {
+      return apiFetch(path, init, false);
+    }
+    if (refreshResult === 'unauthorized') {
+      throw new SessionExpiredError();
+    }
   }
   return res;
 }
@@ -118,13 +218,19 @@ export async function logoutApi(): Promise<void> {
   }).catch(() => {});
   setAccessToken(null);
   await setStoredRefreshToken(null);
+  broadcastAuth({ type: 'LOGGED_OUT', at: Date.now() });
 }
 
 export async function fetchMeApi(): Promise<AuthUser | null> {
-  const res = await apiFetch('/v1/auth/me');
-  if (!res.ok) return null;
-  const data = (await res.json()) as { user: AuthUser };
-  return data.user;
+  try {
+    const res = await apiFetch('/v1/auth/me');
+    if (!res.ok) return null;
+    const data = (await res.json()) as { user: AuthUser };
+    return data.user;
+  } catch (err) {
+    if (err instanceof SessionExpiredError) return null;
+    throw err;
+  }
 }
 
 export async function pushSyncApi(payload: SyncPushRequest): Promise<SyncPushResponse> {
