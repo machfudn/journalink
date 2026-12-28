@@ -221,6 +221,25 @@
     await refreshCalendarData();
   }
 
+  async function handleUpdateReminder(
+    reminder: Reminder,
+    data: { localDate: string; title: string; dueTime: string; notes: string },
+  ) {
+    await syncEngine.saveReminder({
+      userId: activeUserId,
+      existing: reminder,
+      localDate: data.localDate,
+      dueTime: data.dueTime,
+      title: data.title,
+      notes: data.notes,
+      completedAt: reminder.completedAt,
+    });
+    if (data.localDate !== reminder.localDate) {
+      showToast('Pengingat dipindahkan', `Dipindahkan ke tanggal ${formatDisplayDate(data.localDate)}.`);
+    }
+    await refreshCalendarData();
+  }
+
   async function handleToggleReminder(reminder: Reminder) {
     await syncEngine.saveReminder({
       userId: activeUserId,
@@ -635,6 +654,7 @@
         reminders={currentReminders}
         {highlightedReminderId}
         onAdd={handleAddReminder}
+        onUpdate={handleUpdateReminder}
         onToggleComplete={handleToggleReminder}
         onDelete={handleDeleteReminder}
       />
