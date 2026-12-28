@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import {
   mergeJournalEntry,
   mergeReminder,
@@ -9,8 +9,17 @@ import {
 import type { ConflictSnapshot, JournalEntry, Mood, Reminder } from '@journalink/shared';
 import type { AppEnv } from '../env.js';
 import { requireAuth } from '../middleware/auth.js';
+import {
+  ErrorResponseSchema,
+  ResolveConflictRequestSchema,
+  ResolveConflictResponseSchema,
+  SyncPullQuerySchema,
+  SyncPullResponseSchema,
+  SyncPushRequestSchema,
+  SyncPushResponseSchema,
+} from '../openapi/schemas.js';
 
-export const syncRoutes = new Hono<AppEnv>();
+export const syncRoutes = new OpenAPIHono<AppEnv>();
 
 syncRoutes.use('*', requireAuth);
 
@@ -175,7 +184,39 @@ export function computePullNextCursor(
   return { nextCursor, hasMore: false };
 }
 
-syncRoutes.post('/push', async (c) => {
+const syncPushRoute = createRoute({
+  method: 'post',
+  path: '/push',
+  tags: ['Sync'],
+  summary: 'Push batch mutasi sinkronisasi',
+  description:
+    'Mengirim hingga 50 mutasi outbox (jurnal atau pengingat) untuk digabung secara idempoten dengan algoritma HLC. Mengembalikan daftar mutationId yang di-ack, snapshot konflik jika ada, dan serverSeq terbaru.',
+  security: [{ BearerAuth: [] }],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: SyncPushRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Batch mutasi berhasil diproses',
+      content: { 'application/json': { schema: SyncPushResponseSchema } },
+    },
+    400: {
+      description: 'Payload sync tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    401: {
+      description: 'Autentikasi diperlukan atau token tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
+});
+
+syncRoutes.openapi(
+  syncPushRoute,
+  async (c) => {
   const { userId } = c.get('auth');
   const rawBody = await c.req.json().catch(() => null);
   const parsed = syncPushRequestSchema.safeParse(rawBody);
@@ -194,7 +235,7 @@ syncRoutes.post('/push', async (c) => {
       .prepare('SELECT last_seq FROM sync_counters WHERE user_id = ?')
       .bind(userId)
       .first<{ last_seq: number }>();
-    return c.json({ ackedIds, conflicts, serverSeq: counter?.last_seq ?? 0 });
+    return c.json({ ackedIds, conflicts, serverSeq: counter?.last_seq ?? 0 }, 200);
   }
 
   // 1. Prefetch processed_mutations, existing journals, and existing reminders in parallel
@@ -468,10 +509,45 @@ syncRoutes.post('/push', async (c) => {
     await db.batch(statements);
   }
 
-  return c.json({ ackedIds, conflicts, serverSeq: latestSeq });
+  return c.json({ ackedIds, conflicts, serverSeq: latestSeq }, 200);
+},
+  (result, c) => {
+    if (!result.success) {
+      return c.json({ error: 'Payload sync tidak valid', details: result.error.flatten() }, 400);
+    }
+  },
+);
+
+const syncPullRoute = createRoute({
+  method: 'get',
+  path: '/pull',
+  tags: ['Sync'],
+  summary: 'Pull perubahan inkremental dari server',
+  description:
+    'Mengambil perubahan entri jurnal, pengingat, dan snapshot konflik yang memiliki `serverSeq > cursor`. Jika `resetRequired: true`, client harus melakukan resync penuh dari cursor 0.',
+  security: [{ BearerAuth: [] }],
+  request: {
+    query: SyncPullQuerySchema,
+  },
+  responses: {
+    200: {
+      description: 'Data perubahan berhasil diambil',
+      content: { 'application/json': { schema: SyncPullResponseSchema } },
+    },
+    400: {
+      description: 'Parameter pull tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    401: {
+      description: 'Autentikasi diperlukan atau token tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
 });
 
-syncRoutes.get('/pull', async (c) => {
+syncRoutes.openapi(
+  syncPullRoute,
+  async (c) => {
   const { userId } = c.get('auth');
   const parsed = syncPullQuerySchema.safeParse({
     cursor: c.req.query('cursor'),
@@ -491,14 +567,17 @@ syncRoutes.get('/pull', async (c) => {
       .first<{ purged_up_to_seq: number }>();
     const purgedUpToSeq = counter?.purged_up_to_seq ?? 0;
     if (cursor < purgedUpToSeq) {
-      return c.json({
-        journalEntries: [],
-        reminders: [],
-        conflictSnapshots: [],
-        nextCursor: 0,
-        hasMore: false,
-        resetRequired: true,
-      });
+      return c.json(
+        {
+          journalEntries: [],
+          reminders: [],
+          conflictSnapshots: [],
+          nextCursor: 0,
+          hasMore: false,
+          resetRequired: true,
+        },
+        200,
+      );
     }
   }
 
@@ -529,16 +608,57 @@ syncRoutes.get('/pull', async (c) => {
     conflictSnapshots.map((cf) => cf.serverSeq),
   );
 
-  return c.json({
-    journalEntries,
-    reminders,
-    conflictSnapshots,
-    nextCursor,
-    hasMore,
-  });
+  return c.json(
+    {
+      journalEntries,
+      reminders,
+      conflictSnapshots,
+      nextCursor,
+      hasMore,
+    },
+    200,
+  );
+},
+  (result, c) => {
+    if (!result.success) {
+      return c.json({ error: 'Parameter pull tidak valid' }, 400);
+    }
+  },
+);
+
+const resolveConflictRoute = createRoute({
+  method: 'post',
+  path: '/conflicts/resolve',
+  tags: ['Sync'],
+  summary: 'Tandai konflik jurnal telah diselesaikan',
+  description:
+    'Memperbarui `resolved_at` dan menaikkan `server_seq` pada snapshot konflik jurnal milik pengguna.',
+  security: [{ BearerAuth: [] }],
+  request: {
+    body: {
+      required: true,
+      content: { 'application/json': { schema: ResolveConflictRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Konflik berhasil ditandai selesai',
+      content: { 'application/json': { schema: ResolveConflictResponseSchema } },
+    },
+    400: {
+      description: 'snapshotId tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    401: {
+      description: 'Autentikasi diperlukan atau token tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
 });
 
-syncRoutes.post('/conflicts/resolve', async (c) => {
+syncRoutes.openapi(
+  resolveConflictRoute,
+  async (c) => {
   const { userId } = c.get('auth');
   const rawBody = await c.req.json().catch(() => null);
   const parsed = resolveConflictSchema.safeParse(rawBody);
@@ -554,5 +674,11 @@ syncRoutes.post('/conflicts/resolve', async (c) => {
     .bind(nowMs, seq, parsed.data.snapshotId, userId)
     .run();
 
-  return c.json({ ok: true, serverSeq: seq });
-});
+  return c.json({ ok: true as const, serverSeq: seq }, 200);
+},
+  (result, c) => {
+    if (!result.success) {
+      return c.json({ error: 'snapshotId tidak valid' }, 400);
+    }
+  },
+);

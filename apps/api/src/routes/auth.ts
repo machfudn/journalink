@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { loginSchema, refreshSchema, registerSchema } from '@journalink/shared';
 import type { AppEnv } from '../env.js';
@@ -7,6 +7,16 @@ import { signAccessToken } from '../lib/jwt.js';
 import { checkRateLimit } from '../lib/rateLimit.js';
 import { requireAuth } from '../middleware/auth.js';
 import { isOriginAllowed } from '../middleware/security.js';
+import {
+  AuthSessionResponseSchema,
+  ClientPlatformHeaderSchema,
+  ErrorResponseSchema,
+  LoginRequestSchema,
+  MeResponseSchema,
+  OkResponseSchema,
+  RefreshRequestSchema,
+  RegisterRequestSchema,
+} from '../openapi/schemas.js';
 
 const REFRESH_COOKIE_NAME = 'jl_refresh';
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days sliding window
@@ -16,7 +26,7 @@ const TOKEN_CLEANUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000; // keep expired/revo
 const AUTH_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const AUTH_MAX_ATTEMPTS = 15;
 
-export const authRoutes = new Hono<AppEnv>();
+export const authRoutes = new OpenAPIHono<AppEnv>();
 
 function getSameSite(raw?: string): 'Strict' | 'Lax' | 'None' {
   if (raw === 'Strict' || raw === 'None') return raw;
@@ -100,103 +110,230 @@ function setRefreshCookie(
   });
 }
 
-authRoutes.post('/register', async (c) => {
-  const ip = getClientIp(c.req.header('CF-Connecting-IP'));
-  const rl = await checkRateLimit(c.env.DB, `reg:${ip}`, AUTH_MAX_ATTEMPTS, AUTH_WINDOW_MS);
-  if (!rl.allowed) {
-    c.header('Retry-After', String(rl.retryAfterSeconds));
-    return c.json({ error: 'Terlalu banyak percobaan. Coba lagi nanti.' }, 429);
-  }
-
-  const body = await c.req.json().catch(() => null);
-  const parsed = registerSchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json({ error: 'Data tidak valid', details: parsed.error.flatten() }, 400);
-  }
-
-  const { email, password, displayName, deviceId } = parsed.data;
-  const existing = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
-  if (existing) {
-    return c.json({ error: 'Email sudah terdaftar' }, 409);
-  }
-
-  const nowMs = Date.now();
-  const userId = crypto.randomUUID();
-  const passwordHash = await hashPassword(password);
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      'INSERT INTO users (id, email, password_hash, display_name, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(userId, email, passwordHash, displayName, nowMs),
-    c.env.DB.prepare('INSERT INTO sync_counters (user_id, last_seq) VALUES (?, 0)').bind(userId),
-  ]);
-
-  const session = await issueSession(
-    c.env.DB,
-    c.env.JWT_SECRET,
-    { id: userId, email, display_name: displayName, created_at: nowMs },
-    deviceId ?? 'web',
-  );
-
-  const isSecure = c.req.url.startsWith('https://');
-  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
-  scheduleTokenCleanup(c, c.env.DB, nowMs);
-
-  return c.json(
-    {
-      accessToken: session.accessToken,
-      refreshToken: c.req.header('X-Client-Platform') === 'android' ? session.refreshToken : undefined,
-      user: session.user,
+const registerRoute = createRoute({
+  method: 'post',
+  path: '/register',
+  tags: ['Auth'],
+  summary: 'Registrasi akun pengguna baru',
+  description:
+    'Membuat akun pengguna baru, menginisialisasi counter sinkronisasi, menerbitkan access token JWT, dan menyetel cookie HttpOnly `jl_refresh`.',
+  request: {
+    headers: ClientPlatformHeaderSchema,
+    body: {
+      required: true,
+      content: { 'application/json': { schema: RegisterRequestSchema } },
     },
-    201,
-  );
+  },
+  responses: {
+    201: {
+      description: 'Akun berhasil dibuat dan sesi aktif diterbitkan',
+      content: { 'application/json': { schema: AuthSessionResponseSchema } },
+    },
+    400: {
+      description: 'Data registrasi tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    409: {
+      description: 'Email sudah terdaftar',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    429: {
+      description: 'Terlalu banyak percobaan registrasi (rate limit)',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
 });
 
-authRoutes.post('/login', async (c) => {
-  const ip = getClientIp(c.req.header('CF-Connecting-IP'));
-  const rl = await checkRateLimit(c.env.DB, `login:${ip}`, AUTH_MAX_ATTEMPTS, AUTH_WINDOW_MS);
-  if (!rl.allowed) {
-    c.header('Retry-After', String(rl.retryAfterSeconds));
-    return c.json({ error: 'Terlalu banyak percobaan login. Coba lagi nanti.' }, 429);
-  }
+authRoutes.openapi(
+  registerRoute,
+  async (c) => {
+    const ip = getClientIp(c.req.header('CF-Connecting-IP'));
+    const rl = await checkRateLimit(c.env.DB, `reg:${ip}`, AUTH_MAX_ATTEMPTS, AUTH_WINDOW_MS);
+    if (!rl.allowed) {
+      c.header('Retry-After', String(rl.retryAfterSeconds));
+      return c.json({ error: 'Terlalu banyak percobaan. Coba lagi nanti.' }, 429);
+    }
 
-  const body = await c.req.json().catch(() => null);
-  const parsed = loginSchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json({ error: 'Email atau password tidak valid' }, 400);
-  }
+    const body = await c.req.json().catch(() => null);
+    const parsed = registerSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Data tidak valid', details: parsed.error.flatten() }, 400);
+    }
 
-  const { email, password, deviceId } = parsed.data;
-  const user = await c.env.DB.prepare(
-    'SELECT id, email, password_hash, display_name, created_at FROM users WHERE email = ?',
-  )
-    .bind(email)
-    .first<{ id: string; email: string; password_hash: string; display_name: string; created_at: number }>();
+    const { email, password, displayName, deviceId } = parsed.data;
+    const existing = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    if (existing) {
+      return c.json({ error: 'Email sudah terdaftar' }, 409);
+    }
 
-  if (!user || !(await verifyPassword(password, user.password_hash))) {
-    return c.json({ error: 'Email atau password salah' }, 401);
-  }
+    const nowMs = Date.now();
+    const userId = crypto.randomUUID();
+    const passwordHash = await hashPassword(password);
 
-  const session = await issueSession(c.env.DB, c.env.JWT_SECRET, user, deviceId ?? 'web');
-  const isSecure = c.req.url.startsWith('https://');
-  setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
-  scheduleTokenCleanup(c, c.env.DB, Date.now());
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        'INSERT INTO users (id, email, password_hash, display_name, created_at) VALUES (?, ?, ?, ?, ?)',
+      ).bind(userId, email, passwordHash, displayName, nowMs),
+      c.env.DB.prepare('INSERT INTO sync_counters (user_id, last_seq) VALUES (?, 0)').bind(userId),
+    ]);
 
-  return c.json({
-    accessToken: session.accessToken,
-    refreshToken: c.req.header('X-Client-Platform') === 'android' ? session.refreshToken : undefined,
-    user: session.user,
-  });
+    const session = await issueSession(
+      c.env.DB,
+      c.env.JWT_SECRET,
+      { id: userId, email, display_name: displayName, created_at: nowMs },
+      deviceId ?? 'web',
+    );
+
+    const isSecure = c.req.url.startsWith('https://');
+    setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
+    scheduleTokenCleanup(c, c.env.DB, nowMs);
+
+    return c.json(
+      {
+        accessToken: session.accessToken,
+        refreshToken: c.req.header('X-Client-Platform') === 'android' ? session.refreshToken : undefined,
+        user: session.user,
+      },
+      201,
+    );
+  },
+  (result, c) => {
+    if (!result.success) {
+      return c.json({ error: 'Data tidak valid', details: result.error.flatten() }, 400);
+    }
+  },
+);
+
+const loginRoute = createRoute({
+  method: 'post',
+  path: '/login',
+  tags: ['Auth'],
+  summary: 'Login pengguna',
+  description:
+    'Memverifikasi email & password, menerbitkan access token JWT, dan menyetel cookie HttpOnly `jl_refresh`.',
+  request: {
+    headers: ClientPlatformHeaderSchema,
+    body: {
+      required: true,
+      content: { 'application/json': { schema: LoginRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Login berhasil',
+      content: { 'application/json': { schema: AuthSessionResponseSchema } },
+    },
+    400: {
+      description: 'Format email atau password tidak valid',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    401: {
+      description: 'Email atau password salah',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    429: {
+      description: 'Terlalu banyak percobaan login (rate limit)',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
 });
 
+authRoutes.openapi(
+  loginRoute,
+  async (c) => {
+    const ip = getClientIp(c.req.header('CF-Connecting-IP'));
+    const rl = await checkRateLimit(c.env.DB, `login:${ip}`, AUTH_MAX_ATTEMPTS, AUTH_WINDOW_MS);
+    if (!rl.allowed) {
+      c.header('Retry-After', String(rl.retryAfterSeconds));
+      return c.json({ error: 'Terlalu banyak percobaan login. Coba lagi nanti.' }, 429);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = loginSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Email atau password tidak valid' }, 400);
+    }
+
+    const { email, password, deviceId } = parsed.data;
+    const user = await c.env.DB.prepare(
+      'SELECT id, email, password_hash, display_name, created_at FROM users WHERE email = ?',
+    )
+      .bind(email)
+      .first<{ id: string; email: string; password_hash: string; display_name: string; created_at: number }>();
+
+    if (!user || !(await verifyPassword(password, user.password_hash))) {
+      return c.json({ error: 'Email atau password salah' }, 401);
+    }
+
+    const session = await issueSession(c.env.DB, c.env.JWT_SECRET, user, deviceId ?? 'web');
+    const isSecure = c.req.url.startsWith('https://');
+    setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
+    scheduleTokenCleanup(c, c.env.DB, Date.now());
+
+    return c.json(
+      {
+        accessToken: session.accessToken,
+        refreshToken: c.req.header('X-Client-Platform') === 'android' ? session.refreshToken : undefined,
+        user: session.user,
+      },
+      200,
+    );
+  },
+  (result, c) => {
+    if (!result.success) {
+      return c.json({ error: 'Email atau password tidak valid' }, 400);
+    }
+  },
+);
+
+const refreshRoute = createRoute({
+  method: 'post',
+  path: '/refresh',
+  tags: ['Auth'],
+  summary: 'Rotasi refresh token dan terbitkan access token baru',
+  description:
+    'Memperbarui access token menggunakan refresh token dari body JSON (Android) atau cookie HttpOnly `jl_refresh` (web). Memiliki deteksi penggunaan ulang token dan grace window 20 detik untuk multi-tab.',
+  security: [{}, { RefreshCookie: [] }],
+  request: {
+    headers: ClientPlatformHeaderSchema,
+    body: {
+      required: false,
+      content: { 'application/json': { schema: RefreshRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Token berhasil dirotasi',
+      content: { 'application/json': { schema: AuthSessionResponseSchema } },
+    },
+    401: {
+      description: 'Refresh token tidak ditemukan, tidak valid, dicabut, atau kedaluwarsa',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    403: {
+      description: 'Origin tidak diizinkan untuk refresh berbasis cookie',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    409: {
+      description: 'Rotasi token sedang berlangsung oleh tab lain (grace window)',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
+});
+
+authRoutes.openAPIRegistry.registerPath(refreshRoute);
 authRoutes.post('/refresh', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const parsed = refreshSchema.safeParse(body);
   const bodyToken = parsed.success ? parsed.data.refreshToken : undefined;
   const cookieToken = getCookie(c, REFRESH_COOKIE_NAME);
 
-  // Cookie-based refresh strictly requires an allowlisted Origin (CSRF protection)
-  if (!bodyToken && cookieToken && !isOriginAllowed(c.get('requestOrigin'), c.get('allowedOrigins'))) {
+  // Cookie-based refresh strictly requires an allowlisted Origin or exact same-origin (CSRF protection)
+  if (
+    !bodyToken &&
+    cookieToken &&
+    !isOriginAllowed(c.get('requestOrigin'), c.get('allowedOrigins'), c.get('selfOrigin'))
+  ) {
     return c.json({ error: 'Origin tidak diizinkan untuk refresh cookie' }, 403);
   }
 
@@ -287,20 +424,54 @@ authRoutes.post('/refresh', async (c) => {
   setRefreshCookie(c, session.refreshToken, getSameSite(c.env.COOKIE_SAME_SITE), isSecure, session.expiresAt);
   scheduleTokenCleanup(c, c.env.DB, nowMs);
 
-  return c.json({
-    accessToken: session.accessToken,
-    refreshToken: c.req.header('X-Client-Platform') === 'android' ? session.refreshToken : undefined,
-    user: session.user,
-  });
+  return c.json(
+    {
+      accessToken: session.accessToken,
+      refreshToken: c.req.header('X-Client-Platform') === 'android' ? session.refreshToken : undefined,
+      user: session.user,
+    },
+    200,
+  );
 });
 
+const logoutRoute = createRoute({
+  method: 'post',
+  path: '/logout',
+  tags: ['Auth'],
+  summary: 'Logout dan cabut keluarga refresh token',
+  description:
+    'Mencabut seluruh refresh token aktif dalam satu familyId dan menghapus cookie `jl_refresh`.',
+  security: [{}, { RefreshCookie: [] }],
+  request: {
+    body: {
+      required: false,
+      content: { 'application/json': { schema: RefreshRequestSchema } },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Logout berhasil',
+      content: { 'application/json': { schema: OkResponseSchema } },
+    },
+    403: {
+      description: 'Origin tidak diizinkan untuk logout berbasis cookie',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
+});
+
+authRoutes.openAPIRegistry.registerPath(logoutRoute);
 authRoutes.post('/logout', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const parsed = refreshSchema.safeParse(body);
   const bodyToken = parsed.success ? parsed.data.refreshToken : undefined;
   const cookieToken = getCookie(c, REFRESH_COOKIE_NAME);
 
-  if (!bodyToken && cookieToken && !isOriginAllowed(c.get('requestOrigin'), c.get('allowedOrigins'))) {
+  if (
+    !bodyToken &&
+    cookieToken &&
+    !isOriginAllowed(c.get('requestOrigin'), c.get('allowedOrigins'), c.get('selfOrigin'))
+  ) {
     return c.json({ error: 'Origin tidak diizinkan untuk logout cookie' }, 403);
   }
 
@@ -317,10 +488,34 @@ authRoutes.post('/logout', async (c) => {
     }
   }
   deleteCookie(c, REFRESH_COOKIE_NAME, { path: '/v1/auth' });
-  return c.json({ ok: true });
+  return c.json({ ok: true as const }, 200);
 });
 
-authRoutes.get('/me', requireAuth, async (c) => {
+const meRoute = createRoute({
+  method: 'get',
+  path: '/me',
+  tags: ['Auth'],
+  summary: 'Ambil profil pengguna saat ini',
+  description: 'Mengembalikan data profil pengguna berdasarkan JWT access token yang dikirim di header Authorization.',
+  middleware: [requireAuth] as const,
+  security: [{ BearerAuth: [] }],
+  responses: {
+    200: {
+      description: 'Profil pengguna ditemukan',
+      content: { 'application/json': { schema: MeResponseSchema } },
+    },
+    401: {
+      description: 'Autentikasi diperlukan atau token tidak valid/kedaluwarsa',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+    404: {
+      description: 'Akun tidak ditemukan',
+      content: { 'application/json': { schema: ErrorResponseSchema } },
+    },
+  },
+});
+
+authRoutes.openapi(meRoute, async (c) => {
   const { userId } = c.get('auth');
   const user = await c.env.DB.prepare('SELECT id, email, display_name, created_at FROM users WHERE id = ?')
     .bind(userId)
@@ -330,12 +525,15 @@ authRoutes.get('/me', requireAuth, async (c) => {
     return c.json({ error: 'Akun tidak ditemukan' }, 404);
   }
 
-  return c.json({
-    user: {
-      id: user.id,
-      email: user.email,
-      displayName: user.display_name,
-      createdAt: user.created_at,
+  return c.json(
+    {
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.display_name,
+        createdAt: user.created_at,
+      },
     },
-  });
+    200,
+  );
 });
