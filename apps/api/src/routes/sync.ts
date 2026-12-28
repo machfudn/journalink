@@ -135,16 +135,44 @@ function rowToConflict(row: ConflictRow): ConflictSnapshot {
   };
 }
 
-async function bumpServerSeq(db: D1Database, userId: string): Promise<number> {
+async function bumpServerSeq(db: D1Database, userId: string, delta = 1): Promise<number> {
   await db
     .prepare('INSERT INTO sync_counters (user_id, last_seq) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING')
     .bind(userId)
     .run();
   const updated = await db
-    .prepare('UPDATE sync_counters SET last_seq = last_seq + 1 WHERE user_id = ? RETURNING last_seq')
-    .bind(userId)
+    .prepare('UPDATE sync_counters SET last_seq = last_seq + ? WHERE user_id = ? RETURNING last_seq')
+    .bind(delta, userId)
     .first<{ last_seq: number }>();
-  return updated?.last_seq ?? 1;
+  return updated?.last_seq ?? delta;
+}
+
+export function computePullNextCursor(
+  cursor: number,
+  limit: number,
+  journalSeqs: number[],
+  reminderSeqs: number[],
+  conflictSeqs: number[],
+): { nextCursor: number; hasMore: boolean } {
+  const jFull = journalSeqs.length === limit;
+  const rFull = reminderSeqs.length === limit;
+  const cFull = conflictSeqs.length === limit;
+  const hasMore = jFull || rFull || cFull;
+
+  if (hasMore) {
+    const saturatedMaxes: number[] = [];
+    if (jFull && journalSeqs.length > 0) saturatedMaxes.push(journalSeqs[journalSeqs.length - 1]!);
+    if (rFull && reminderSeqs.length > 0) saturatedMaxes.push(reminderSeqs[reminderSeqs.length - 1]!);
+    if (cFull && conflictSeqs.length > 0) saturatedMaxes.push(conflictSeqs[conflictSeqs.length - 1]!);
+    const safeCursor = saturatedMaxes.length > 0 ? Math.min(...saturatedMaxes) : cursor;
+    return { nextCursor: Math.max(cursor, safeCursor), hasMore: true };
+  }
+
+  let nextCursor = cursor;
+  for (const seq of journalSeqs) nextCursor = Math.max(nextCursor, seq);
+  for (const seq of reminderSeqs) nextCursor = Math.max(nextCursor, seq);
+  for (const seq of conflictSeqs) nextCursor = Math.max(nextCursor, seq);
+  return { nextCursor, hasMore: false };
 }
 
 syncRoutes.post('/push', async (c) => {
@@ -156,37 +184,125 @@ syncRoutes.post('/push', async (c) => {
   }
 
   const db = c.env.DB;
+  const mutations = parsed.data.mutations;
   const ackedIds: string[] = [];
   const conflicts: ConflictSnapshot[] = [];
-  let latestSeq = 0;
   const nowMs = Date.now();
 
-  for (const mutation of parsed.data.mutations) {
-    // Idempotency check
-    const seen = await db
-      .prepare('SELECT mutation_id FROM processed_mutations WHERE mutation_id = ? AND user_id = ?')
-      .bind(mutation.mutationId, userId)
-      .first();
+  if (mutations.length === 0) {
+    const counter = await db
+      .prepare('SELECT last_seq FROM sync_counters WHERE user_id = ?')
+      .bind(userId)
+      .first<{ last_seq: number }>();
+    return c.json({ ackedIds, conflicts, serverSeq: counter?.last_seq ?? 0 });
+  }
 
-    if (seen) {
+  // 1. Prefetch processed_mutations, existing journals, and existing reminders in parallel
+  const mutationIds = Array.from(new Set(mutations.map((m) => m.mutationId)));
+  const journalIds = Array.from(
+    new Set(mutations.filter((m) => m.entityType === 'journal').map((m) => m.payload.id)),
+  );
+  const reminderIds = Array.from(
+    new Set(mutations.filter((m) => m.entityType === 'reminder').map((m) => m.payload.id)),
+  );
+
+  const inClause = (items: string[]) => items.map(() => '?').join(',');
+
+  const [seenRes, journalsRes, remindersRes] = await Promise.all([
+    db
+      .prepare(`SELECT mutation_id FROM processed_mutations WHERE user_id = ? AND mutation_id IN (${inClause(mutationIds)})`)
+      .bind(userId, ...mutationIds)
+      .all<{ mutation_id: string }>(),
+    journalIds.length > 0
+      ? db
+          .prepare(`SELECT * FROM journal_entries WHERE user_id = ? AND id IN (${inClause(journalIds)})`)
+          .bind(userId, ...journalIds)
+          .all<JournalRow>()
+      : Promise.resolve({ results: [] as JournalRow[] }),
+    reminderIds.length > 0
+      ? db
+          .prepare(`SELECT * FROM reminders WHERE user_id = ? AND id IN (${inClause(reminderIds)})`)
+          .bind(userId, ...reminderIds)
+          .all<ReminderRow>()
+      : Promise.resolve({ results: [] as ReminderRow[] }),
+  ]);
+
+  const seenSet = new Set((seenRes.results ?? []).map((r) => r.mutation_id));
+  const journalMap = new Map<string, JournalEntry>(
+    (journalsRes.results ?? []).map((r) => [r.id, rowToJournal(r)]),
+  );
+  const reminderMap = new Map<string, Reminder>(
+    (remindersRes.results ?? []).map((r) => [r.id, rowToReminder(r)]),
+  );
+
+  // 2. Merge in memory while preserving intra-batch ordering & idempotency
+  type PendingJournalWrite = { merged: JournalEntry };
+  type PendingReminderWrite = { merged: Reminder };
+  type PendingConflictWrite = { conflict: Omit<ConflictSnapshot, 'serverSeq'> };
+
+  const pendingWrites: Array<
+    | { kind: 'journal'; data: PendingJournalWrite }
+    | { kind: 'reminder'; data: PendingReminderWrite }
+    | { kind: 'conflict'; data: PendingConflictWrite }
+  > = [];
+  const newlyProcessedMutationIds: string[] = [];
+
+  for (const mutation of mutations) {
+    if (seenSet.has(mutation.mutationId)) {
       ackedIds.push(mutation.mutationId);
       continue;
     }
+    seenSet.add(mutation.mutationId);
 
     if (mutation.entityType === 'journal') {
-      const existingRow = await db
-        .prepare('SELECT * FROM journal_entries WHERE id = ? AND user_id = ?')
-        .bind(mutation.payload.id, userId)
-        .first<JournalRow>();
-
-      const existing = existingRow ? rowToJournal(existingRow) : null;
+      const existing = journalMap.get(mutation.payload.id) ?? null;
       const result = mergeJournalEntry(existing, mutation.payload, userId, nowMs);
-
       if (result.changed) {
-        const seq = await bumpServerSeq(db, userId);
-        latestSeq = Math.max(latestSeq, seq);
-        const m = result.merged;
-        await db
+        journalMap.set(result.merged.id, result.merged);
+        pendingWrites.push({ kind: 'journal', data: { merged: result.merged } });
+      }
+      if (result.conflictSnapshot) {
+        pendingWrites.push({ kind: 'conflict', data: { conflict: result.conflictSnapshot } });
+      }
+    } else if (mutation.entityType === 'reminder') {
+      const existing = reminderMap.get(mutation.payload.id) ?? null;
+      const result = mergeReminder(existing, mutation.payload, userId, nowMs);
+      if (result.changed) {
+        reminderMap.set(result.merged.id, result.merged);
+        pendingWrites.push({ kind: 'reminder', data: { merged: result.merged } });
+      }
+    }
+
+    newlyProcessedMutationIds.push(mutation.mutationId);
+    ackedIds.push(mutation.mutationId);
+  }
+
+  // 3. Allocate a contiguous sequence range in a single atomic counter update
+  const neededSeq = pendingWrites.length;
+  let latestSeq = 0;
+  let nextSeq = 0;
+
+  if (neededSeq > 0) {
+    const endSeq = await bumpServerSeq(db, userId, neededSeq);
+    latestSeq = endSeq;
+    nextSeq = endSeq - neededSeq + 1;
+  } else {
+    const counter = await db
+      .prepare('SELECT last_seq FROM sync_counters WHERE user_id = ?')
+      .bind(userId)
+      .first<{ last_seq: number }>();
+    latestSeq = counter?.last_seq ?? 0;
+  }
+
+  // 4. Build and execute a single D1 batch for all writes + processed_mutations
+  const statements: D1PreparedStatement[] = [];
+
+  for (const w of pendingWrites) {
+    const seq = nextSeq++;
+    if (w.kind === 'journal') {
+      const m = w.data.merged;
+      statements.push(
+        db
           .prepare(
             `INSERT INTO journal_entries (
                id, user_id, local_date, title, title_hlc, body, body_hlc,
@@ -226,53 +342,12 @@ syncRoutes.post('/push', async (c) => {
             m.updatedHlc,
             seq,
             m.createdAt,
-          )
-          .run();
-      }
-
-      if (result.conflictSnapshot) {
-        const cfSeq = await bumpServerSeq(db, userId);
-        latestSeq = Math.max(latestSeq, cfSeq);
-        const cf = result.conflictSnapshot;
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO conflict_snapshots (
-               id, user_id, entity_type, entity_id, local_date,
-               losing_title, losing_body, losing_hlc, winning_hlc,
-               resolved_at, server_seq, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            cf.id,
-            userId,
-            cf.entityType,
-            cf.entityId,
-            cf.localDate,
-            cf.losingTitle,
-            cf.losingBody,
-            cf.losingHlc,
-            cf.winningHlc,
-            null,
-            cfSeq,
-            cf.createdAt,
-          )
-          .run();
-        conflicts.push({ ...cf, serverSeq: cfSeq });
-      }
-    } else if (mutation.entityType === 'reminder') {
-      const existingRow = await db
-        .prepare('SELECT * FROM reminders WHERE id = ? AND user_id = ?')
-        .bind(mutation.payload.id, userId)
-        .first<ReminderRow>();
-
-      const existing = existingRow ? rowToReminder(existingRow) : null;
-      const result = mergeReminder(existing, mutation.payload, userId, nowMs);
-
-      if (result.changed) {
-        const seq = await bumpServerSeq(db, userId);
-        latestSeq = Math.max(latestSeq, seq);
-        const m = result.merged;
-        await db
+          ),
+      );
+    } else if (w.kind === 'reminder') {
+      const m = w.data.merged;
+      statements.push(
+        db
           .prepare(
             `INSERT INTO reminders (
                id, user_id, local_date, local_date_hlc, due_time, due_time_hlc,
@@ -314,24 +389,48 @@ syncRoutes.post('/push', async (c) => {
             m.updatedHlc,
             seq,
             m.createdAt,
+          ),
+      );
+    } else {
+      const cf = w.data.conflict;
+      statements.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO conflict_snapshots (
+               id, user_id, entity_type, entity_id, local_date,
+               losing_title, losing_body, losing_hlc, winning_hlc,
+               resolved_at, server_seq, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
-          .run();
-      }
+          .bind(
+            cf.id,
+            userId,
+            cf.entityType,
+            cf.entityId,
+            cf.localDate,
+            cf.losingTitle,
+            cf.losingBody,
+            cf.losingHlc,
+            cf.winningHlc,
+            null,
+            seq,
+            cf.createdAt,
+          ),
+      );
+      conflicts.push({ ...cf, serverSeq: seq });
     }
-
-    await db
-      .prepare('INSERT OR IGNORE INTO processed_mutations (mutation_id, user_id, created_at) VALUES (?, ?, ?)')
-      .bind(mutation.mutationId, userId, nowMs)
-      .run();
-    ackedIds.push(mutation.mutationId);
   }
 
-  if (latestSeq === 0) {
-    const counter = await db
-      .prepare('SELECT last_seq FROM sync_counters WHERE user_id = ?')
-      .bind(userId)
-      .first<{ last_seq: number }>();
-    latestSeq = counter?.last_seq ?? 0;
+  for (const mutationId of newlyProcessedMutationIds) {
+    statements.push(
+      db
+        .prepare('INSERT OR IGNORE INTO processed_mutations (mutation_id, user_id, created_at) VALUES (?, ?, ?)')
+        .bind(mutationId, userId, nowMs),
+    );
+  }
+
+  if (statements.length > 0) {
+    await db.batch(statements);
   }
 
   return c.json({ ackedIds, conflicts, serverSeq: latestSeq });
@@ -369,13 +468,13 @@ syncRoutes.get('/pull', async (c) => {
   const reminders = (remindersRes.results ?? []).map(rowToReminder);
   const conflictSnapshots = (conflictsRes.results ?? []).map(rowToConflict);
 
-  let nextCursor = cursor;
-  for (const j of journalEntries) nextCursor = Math.max(nextCursor, j.serverSeq);
-  for (const r of reminders) nextCursor = Math.max(nextCursor, r.serverSeq);
-  for (const cf of conflictSnapshots) nextCursor = Math.max(nextCursor, cf.serverSeq);
-
-  const hasMore =
-    journalEntries.length === limit || reminders.length === limit || conflictSnapshots.length === limit;
+  const { nextCursor, hasMore } = computePullNextCursor(
+    cursor,
+    limit,
+    journalEntries.map((j) => j.serverSeq),
+    reminders.map((r) => r.serverSeq),
+    conflictSnapshots.map((cf) => cf.serverSeq),
+  );
 
   return c.json({
     journalEntries,
