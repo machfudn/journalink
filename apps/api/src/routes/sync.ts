@@ -23,6 +23,13 @@ export const syncRoutes = new OpenAPIHono<AppEnv>();
 
 syncRoutes.use('*', requireAuth);
 
+const JOURNAL_ENTRY_COLUMNS =
+  'id, user_id, local_date, title, title_hlc, body, body_hlc, mood, mood_hlc, tags_json, tags_hlc, deleted_at, deleted_hlc, updated_hlc, server_seq, created_at';
+const REMINDER_COLUMNS =
+  'id, user_id, local_date, local_date_hlc, due_time, due_time_hlc, title, title_hlc, notes, notes_hlc, completed_at, completed_hlc, deleted_at, deleted_hlc, updated_hlc, server_seq, created_at';
+const CONFLICT_SNAPSHOT_COLUMNS =
+  'id, user_id, entity_type, entity_id, local_date, losing_title, losing_body, losing_hlc, winning_hlc, resolved_at, server_seq, created_at';
+
 interface JournalRow {
   id: string;
   user_id: string;
@@ -259,21 +266,21 @@ syncRoutes.openapi(
       .all<{ mutation_id: string }>(),
     journalIds.length > 0
       ? db
-          .prepare(`SELECT * FROM journal_entries WHERE user_id = ? AND id IN (${inClause(journalIds)})`)
+          .prepare(`SELECT ${JOURNAL_ENTRY_COLUMNS} FROM journal_entries WHERE user_id = ? AND id IN (${inClause(journalIds)})`)
           .bind(userId, ...journalIds)
           .all<JournalRow>()
       : Promise.resolve({ results: [] as JournalRow[] }),
     journalDates.length > 0
       ? db
           .prepare(
-            `SELECT * FROM journal_entries WHERE user_id = ? AND deleted_at IS NULL AND local_date IN (${inClause(journalDates)})`,
+            `SELECT ${JOURNAL_ENTRY_COLUMNS} FROM journal_entries WHERE user_id = ? AND deleted_at IS NULL AND local_date IN (${inClause(journalDates)})`,
           )
           .bind(userId, ...journalDates)
           .all<JournalRow>()
       : Promise.resolve({ results: [] as JournalRow[] }),
     reminderIds.length > 0
       ? db
-          .prepare(`SELECT * FROM reminders WHERE user_id = ? AND id IN (${inClause(reminderIds)})`)
+          .prepare(`SELECT ${REMINDER_COLUMNS} FROM reminders WHERE user_id = ? AND id IN (${inClause(reminderIds)})`)
           .bind(userId, ...reminderIds)
           .all<ReminderRow>()
       : Promise.resolve({ results: [] as ReminderRow[] }),
@@ -583,15 +590,15 @@ syncRoutes.openapi(
 
   const [journalsRes, remindersRes, conflictsRes] = await Promise.all([
     db
-      .prepare('SELECT * FROM journal_entries WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?')
+      .prepare(`SELECT ${JOURNAL_ENTRY_COLUMNS} FROM journal_entries WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
       .bind(userId, cursor, limit)
       .all<JournalRow>(),
     db
-      .prepare('SELECT * FROM reminders WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?')
+      .prepare(`SELECT ${REMINDER_COLUMNS} FROM reminders WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
       .bind(userId, cursor, limit)
       .all<ReminderRow>(),
     db
-      .prepare('SELECT * FROM conflict_snapshots WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?')
+      .prepare(`SELECT ${CONFLICT_SNAPSHOT_COLUMNS} FROM conflict_snapshots WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
       .bind(userId, cursor, limit)
       .all<ConflictRow>(),
   ]);
