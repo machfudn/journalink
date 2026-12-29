@@ -33,17 +33,25 @@ interface CounterRow {
   purged_up_to_seq: number;
 }
 
+interface RateLimitRow {
+  key: string;
+  count: number;
+  reset_at: number;
+}
+
 function createCleanupMockDb(seed: {
   journals?: TombstoneRow[];
   reminders?: TombstoneRow[];
   mutations?: MutationRow[];
   tokens?: TokenRow[];
   counters?: CounterRow[];
+  rateLimits?: RateLimitRow[];
 }) {
   let journals = (seed.journals ?? []).map((r) => ({ ...r }));
   let reminders = (seed.reminders ?? []).map((r) => ({ ...r }));
   let mutations = (seed.mutations ?? []).map((r) => ({ ...r }));
   let tokens = (seed.tokens ?? []).map((r) => ({ ...r }));
+  let rateLimits = (seed.rateLimits ?? []).map((r) => ({ ...r }));
   const counters = (seed.counters ?? []).map((r) => ({ ...r }));
 
   const makeStmt = (sql: string, args: unknown[] = []) => ({
@@ -130,6 +138,12 @@ function createCleanupMockDb(seed: {
         );
         return { meta: { changes: before - tokens.length } };
       }
+      if (sql.startsWith('DELETE FROM auth_rate_limits WHERE reset_at < ?')) {
+        const cutoff = args[0] as number;
+        const before = rateLimits.length;
+        rateLimits = rateLimits.filter((r) => !(r.reset_at < cutoff));
+        return { meta: { changes: before - rateLimits.length } };
+      }
       return { meta: { changes: 0 } };
     },
   });
@@ -146,6 +160,9 @@ function createCleanupMockDb(seed: {
     },
     get tokens() {
       return tokens;
+    },
+    get rateLimits() {
+      return rateLimits;
     },
     counters,
     prepare(sql: string) {
@@ -182,6 +199,10 @@ describe('runDailyCleanup', () => {
         { id: 't_keep', expires_at: now + 10000, revoked_at: null },
       ],
       counters: [{ user_id: 'u1', last_seq: 20, purged_up_to_seq: 5 }],
+      rateLimits: [
+        { key: 'login:old', count: 5, reset_at: now - 1000 },
+        { key: 'login:active', count: 2, reset_at: now + 60_000 },
+      ],
     });
 
     const stats = await runDailyCleanup(mock as unknown as D1Database, now);
@@ -191,12 +212,14 @@ describe('runDailyCleanup', () => {
       purgedReminders: 2,
       purgedMutations: 1,
       purgedTokens: 2,
+      purgedRateLimits: 1,
       updatedUsers: 2,
     });
     expect(mock.journals.map((j) => j.id)).toEqual(['j_recent', 'j_active']);
     expect(mock.reminders).toEqual([]);
     expect(mock.mutations.map((m) => m.mutation_id)).toEqual(['m_keep']);
     expect(mock.tokens.map((t) => t.id)).toEqual(['t_keep']);
+    expect(mock.rateLimits.map((r) => r.key)).toEqual(['login:active']);
     expect(mock.counters.find((c) => c.user_id === 'u1')?.purged_up_to_seq).toBe(18);
     expect(mock.counters.find((c) => c.user_id === 'u2')?.purged_up_to_seq).toBe(7);
   });

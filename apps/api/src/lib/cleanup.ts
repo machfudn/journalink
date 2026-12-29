@@ -7,6 +7,7 @@ export interface CleanupStats {
   purgedReminders: number;
   purgedMutations: number;
   purgedTokens: number;
+  purgedRateLimits: number;
   updatedUsers: number;
 }
 
@@ -17,6 +18,7 @@ export interface CleanupStats {
  * 2. Hard-deletes expired journal & reminder tombstones (older than 90 days).
  * 3. Hard-deletes expired processed_mutations idempotency records (older than 90 days).
  * 4. Hard-deletes expired or revoked refresh_tokens (older than 7 days).
+ * 5. Hard-deletes expired auth_rate_limits entries.
  */
 export async function runDailyCleanup(db: D1Database, nowMs = Date.now()): Promise<CleanupStats> {
   const tombstoneCutoff = nowMs - TOMBSTONE_RETENTION_MS;
@@ -72,8 +74,8 @@ export async function runDailyCleanup(db: D1Database, nowMs = Date.now()): Promi
     await db.batch(seqStatements);
   }
 
-  // 2-4. Hard-delete expired tombstones, processed_mutations, and refresh_tokens
-  const [jDelRes, rDelRes, mDelRes, tDelRes] = await Promise.all([
+  // 2-5. Hard-delete expired tombstones, processed_mutations, refresh_tokens, and auth_rate_limits
+  const [jDelRes, rDelRes, mDelRes, tDelRes, rlDelRes] = await Promise.all([
     db
       .prepare('DELETE FROM journal_entries WHERE deleted_at IS NOT NULL AND deleted_at < ?')
       .bind(tombstoneCutoff)
@@ -92,6 +94,10 @@ export async function runDailyCleanup(db: D1Database, nowMs = Date.now()): Promi
       )
       .bind(tokenCutoff, tokenCutoff)
       .run(),
+    db
+      .prepare('DELETE FROM auth_rate_limits WHERE reset_at < ?')
+      .bind(nowMs)
+      .run(),
   ]);
 
   return {
@@ -99,6 +105,7 @@ export async function runDailyCleanup(db: D1Database, nowMs = Date.now()): Promi
     purgedReminders: rDelRes.meta?.changes ?? 0,
     purgedMutations: mDelRes.meta?.changes ?? 0,
     purgedTokens: tDelRes.meta?.changes ?? 0,
+    purgedRateLimits: rlDelRes.meta?.changes ?? 0,
     updatedUsers: userMaxSeq.size,
   };
 }
