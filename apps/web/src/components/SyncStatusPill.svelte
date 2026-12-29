@@ -46,6 +46,7 @@
     onclick={onSync}
     title={statusLabel}
     aria-label={statusLabel}
+    aria-live="polite"
     class="focus-ring inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full border text-xs font-medium transition-colors cursor-pointer sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
     style={status === 'error'
       ? 'border-color: var(--accent-terracotta); background: var(--accent-terracotta-soft); color: var(--accent-terracotta);'

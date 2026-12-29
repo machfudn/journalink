@@ -123,7 +123,7 @@
       <button
         type="submit"
         disabled={loading}
-        class="w-full rounded-xl py-2.5 text-sm font-medium cursor-pointer disabled:opacity-60"
+        class="w-full rounded-xl py-2.5 text-sm font-medium transition-opacity cursor-pointer disabled:opacity-60"
         style="background: var(--ink-primary); color: var(--bg-surface);"
       >
         {loading ? 'Memproses…' : mode === 'login' ? 'Masuk' : 'Daftar'}

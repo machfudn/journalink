@@ -13,7 +13,8 @@
   } from 'lucide-svelte';
   import { MOOD_OPTIONS } from '../lib/moods.js';
   import { MAX_JOURNAL_BODY_CHARS, countWordsAndChars } from '../lib/markdown.js';
-  import RichMarkdownEditor from './RichMarkdownEditor.svelte';
+
+  const richEditorModulePromise = import('./RichMarkdownEditor.svelte');
 
   interface Props {
     localDate: string;
@@ -584,16 +585,32 @@
       style="border-color: var(--border-hairline); color: var(--ink-primary);"
     />
 
-    <RichMarkdownEditor
-      bind:this={richEditorRef}
-      value={body}
-      {rawMode}
-      {focusMode}
-      onChange={handleBodyChange}
-      onToggleRaw={() => (rawMode = !rawMode)}
-      onToggleFocus={() => (focusMode = !focusMode)}
-      onSaveShortcut={() => void flushSave()}
-    />
+    {#await richEditorModulePromise}
+      <div
+        class={`w-full animate-pulse rounded-xl border p-4 ${focusMode ? 'min-h-[60vh]' : 'min-h-[260px]'}`}
+        style="border-color: var(--border-hairline); background: var(--bg-canvas);"
+        aria-busy="true"
+        aria-label="Memuat editor…"
+      >
+        <div class="mb-3 h-7 w-2/3 rounded-lg opacity-60" style="background: var(--bg-subtle);"></div>
+        <div class="space-y-2.5 pt-2">
+          <div class="h-4 w-full rounded opacity-50" style="background: var(--bg-subtle);"></div>
+          <div class="h-4 w-11/12 rounded opacity-45" style="background: var(--bg-subtle);"></div>
+          <div class="h-4 w-3/4 rounded opacity-40" style="background: var(--bg-subtle);"></div>
+        </div>
+      </div>
+    {:then { default: RichMarkdownEditor }}
+      <RichMarkdownEditor
+        bind:this={richEditorRef}
+        value={body}
+        {rawMode}
+        {focusMode}
+        onChange={handleBodyChange}
+        onToggleRaw={() => (rawMode = !rawMode)}
+        onToggleFocus={() => (focusMode = !focusMode)}
+        onSaveShortcut={() => void flushSave()}
+      />
+    {/await}
 
     {#if !focusMode}
       <div class="min-w-0 space-y-1.5">

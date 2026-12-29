@@ -31,23 +31,18 @@
   import { getStorage, type StorageAdapter } from './lib/storage/index.js';
   import { syncEngine, type SyncStatus } from './lib/sync/engine.js';
   import {
-    fetchMeApi,
     loginApi,
     logoutApi,
     registerApi,
     setAuthEventHandlers,
-    tryRefreshSession,
+    tryRefreshSessionWithUser,
   } from './lib/sync/api.js';
   import { checkDueWebReminders, requestWebNotificationPermission } from './lib/notify/web.js';
   import SyncStatusPill from './components/SyncStatusPill.svelte';
   import MonthGrid from './components/MonthGrid.svelte';
-  import MonthYearPicker from './components/MonthYearPicker.svelte';
-  import SearchModal from './components/SearchModal.svelte';
   import WeekStrip from './components/WeekStrip.svelte';
   import JournalEditor from './components/JournalEditor.svelte';
   import ReminderList from './components/ReminderList.svelte';
-  import ConflictDrawer from './components/ConflictDrawer.svelte';
-  import AuthModal from './components/AuthModal.svelte';
   import ConfirmActionModal from './components/ConfirmActionModal.svelte';
   import { buildActivityIndex, type SearchResultItem } from './lib/search.js';
 
@@ -103,9 +98,34 @@
   let isProcessingAuthMerge = $state(false);
   let explicitlyLoggedOut = false;
   let isRestoringSession = false;
+  let resumeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const isNative = Capacitor.isNativePlatform();
   const activeUserId = $derived(user?.id ?? 'local');
   const activityIndex = $derived(buildActivityIndex(allJournals, allReminders));
+
+  async function persistCachedUser(nextUser: AuthUser | null) {
+    if (!storage) return;
+    await storage.setMeta('cachedUser', nextUser ? JSON.stringify(nextUser) : '');
+  }
+
+  function parseCachedUser(raw: string | null): AuthUser | null {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<AuthUser>;
+      if (parsed && typeof parsed.id === 'string' && typeof parsed.email === 'string') {
+        return {
+          id: parsed.id,
+          email: parsed.email,
+          displayName: typeof parsed.displayName === 'string' ? parsed.displayName : parsed.email,
+          createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : 0,
+        };
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
+    return null;
+  }
 
   function markGlobalCacheDirty(markUpcoming = false) {
     globalCacheDirty = true;
@@ -162,20 +182,20 @@
     const monthStart = toLocalDateStr(new Date(year, month, 1 - 7));
     const monthEnd = toLocalDateStr(new Date(year, month + 1, 14));
 
-    const [journals, reminders, unresolved] = await Promise.all([
-      storage.getJournalsInRange(monthStart, monthEnd),
-      storage.getRemindersInRange(monthStart, monthEnd),
+    const [journalDates, reminderCounts, unresolved] = await Promise.all([
+      storage.getJournalDatesInRange(monthStart, monthEnd),
+      storage.getReminderCountsInRange(monthStart, monthEnd),
       storage.getUnresolvedConflicts(),
     ]);
 
     const map: Record<string, { hasJournal: boolean; reminderCount: number; hasConflict: boolean }> = {};
-    for (const j of journals) {
-      map[j.localDate] = { hasJournal: true, reminderCount: 0, hasConflict: false };
+    for (const date of journalDates) {
+      map[date] = { hasJournal: true, reminderCount: 0, hasConflict: false };
     }
-    for (const r of reminders) {
-      const prev = map[r.localDate] ?? { hasJournal: false, reminderCount: 0, hasConflict: false };
-      prev.reminderCount += 1;
-      map[r.localDate] = prev;
+    for (const [date, count] of Object.entries(reminderCounts)) {
+      const prev = map[date] ?? { hasJournal: false, reminderCount: 0, hasConflict: false };
+      prev.reminderCount = count;
+      map[date] = prev;
     }
     for (const c of unresolved) {
       const prev = map[c.localDate] ?? { hasJournal: false, reminderCount: 0, hasConflict: false };
@@ -445,13 +465,14 @@
       await resetLocalUiState();
     }
     user = targetUser;
+    await persistCachedUser(targetUser);
     syncEngine.setAuthenticated(true);
     explicitlyLoggedOut = false;
     sessionExpiredNotice = null;
     await storage?.setMeta('loggedOut', '0');
-    await syncEngine.syncNow(true);
     markGlobalCacheDirty(true);
-    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
+    // Non-blocking: close AuthModal immediately and sync in background via SyncStatusPill
+    void syncEngine.syncNow(true);
   }
 
   async function handleAuthenticatedUser(nextUser: AuthUser) {
@@ -510,6 +531,7 @@
     pendingAuthMerge = null;
     await storage?.setMeta('pendingAuthMerge', '0');
     await storage?.setMeta('loggedOut', '1');
+    await persistCachedUser(null);
     await logoutApi();
     user = null;
     syncEngine.setAuthenticated(false);
@@ -550,28 +572,41 @@
   }
 
   async function restoreSessionIfNeeded() {
-    if (user || pendingAuthMerge !== null || explicitlyLoggedOut || isRestoringSession || !navigator.onLine) return;
+    if (pendingAuthMerge !== null || explicitlyLoggedOut || isRestoringSession || !navigator.onLine) return;
     isRestoringSession = true;
     try {
-      const ok = await tryRefreshSession({ notifyOnFail: false });
-      if (ok) {
-        const me = await fetchMeApi();
-        if (me) {
-          const awaitingMerge = (await storage?.getMeta('pendingAuthMerge')) === '1';
-          if (awaitingMerge) {
-            await handleAuthenticatedUser(me);
-            return;
-          }
-          user = me;
-          syncEngine.setAuthenticated(true);
-          sessionExpiredNotice = null;
-          await syncEngine.syncNow(true);
-          await refreshCalendarData();
+      const outcome = await tryRefreshSessionWithUser({ notifyOnFail: true });
+      if (outcome.status === 'ok' && outcome.user) {
+        const awaitingMerge = (await storage?.getMeta('pendingAuthMerge')) === '1';
+        if (awaitingMerge) {
+          await handleAuthenticatedUser(outcome.user);
+          return;
         }
+        user = outcome.user;
+        await persistCachedUser(outcome.user);
+        syncEngine.setAuthenticated(true);
+        sessionExpiredNotice = null;
+        void syncEngine.syncNow(true);
       }
     } finally {
       isRestoringSession = false;
     }
+  }
+
+  function handleAppResume() {
+    if (resumeDebounceTimer) clearTimeout(resumeDebounceTimer);
+    resumeDebounceTimer = setTimeout(() => {
+      resumeDebounceTimer = null;
+      if (!navigator.onLine) {
+        syncStatus = 'offline';
+        return;
+      }
+      if (user) {
+        syncEngine.scheduleResumeSync(15_000);
+      } else {
+        void restoreSessionIfNeeded();
+      }
+    }, 600);
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -635,11 +670,23 @@
       syncEngine.onDataUpdated = (info) => {
         markGlobalCacheDirty(Boolean(info?.pulledReminders));
         void refreshCalendarData();
-        if (info?.pulledReminders) void refreshUpcomingRemindersCache();
+        if (info?.pulledReminders && !isNative) void refreshUpcomingRemindersCache();
       };
 
-      const savedLoggedOut = await storage.getMeta('loggedOut');
+      const [savedLoggedOut, savedCachedUser] = await Promise.all([
+        storage.getMeta('loggedOut'),
+        storage.getMeta('cachedUser'),
+      ]);
       explicitlyLoggedOut = savedLoggedOut === '1';
+
+      // Instant Open: hydrate cached user profile locally before any network call
+      if (!explicitlyLoggedOut) {
+        const cached = parseCachedUser(savedCachedUser);
+        if (cached) {
+          user = cached;
+          syncEngine.setAuthenticated(true);
+        }
+      }
 
       setAuthEventHandlers({
         onSessionExpired: (message) => {
@@ -648,6 +695,7 @@
           syncStatus = 'idle';
           syncError = undefined;
           void (async () => {
+            await persistCachedUser(null);
             const remaining = (await storage?.countOutbox()) ?? 0;
             if (remaining === 0) {
               await syncEngine.clearAllUserData();
@@ -672,6 +720,7 @@
           syncError = undefined;
           void (async () => {
             await storage?.setMeta('loggedOut', '1');
+            await persistCachedUser(null);
             await syncEngine.clearAllUserData();
             await resetLocalUiState();
             showToast('Anda telah keluar', 'Sesi ditutup dari tab lain · Data akun dibersihkan.');
@@ -679,42 +728,43 @@
         },
       });
 
-      await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
+      // Render local calendar & today's journal immediately without waiting for network
+      await refreshCalendarData();
 
-      // Silent session restore when online
+      // Defer web-only reminder polling cache so startup stays light on Android
+      if (!isNative) {
+        setTimeout(() => {
+          void refreshUpcomingRemindersCache();
+        }, 1500);
+        timer = setInterval(async () => {
+          if (!storage) return;
+          if (upcomingRemindersDirty) await refreshUpcomingRemindersCache();
+          checkDueWebReminders(upcomingRemindersCache, (r) => {
+            activeToast = { title: r.title, body: r.notes || `Pengingat pukul ${formatTime(r.dueTime)}` };
+            setTimeout(() => {
+              if (activeToast?.title === r.title) activeToast = null;
+            }, 8000);
+          });
+        }, 20_000);
+      }
+
+      // Background silent token refresh & sync (never blocks first paint or user input)
       if (navigator.onLine) {
-        await restoreSessionIfNeeded();
+        if (!explicitlyLoggedOut) {
+          void restoreSessionIfNeeded();
+        }
       } else {
         syncStatus = 'offline';
       }
 
-      // Check due web reminders every 20 seconds using cached in-memory list
-      timer = setInterval(async () => {
-        if (!storage) return;
-        if (upcomingRemindersDirty) await refreshUpcomingRemindersCache();
-        checkDueWebReminders(upcomingRemindersCache, (r) => {
-          activeToast = { title: r.title, body: r.notes || `Pengingat pukul ${formatTime(r.dueTime)}` };
-          setTimeout(() => {
-            if (activeToast?.title === r.title) activeToast = null;
-          }, 8000);
-        });
-      }, 20_000);
-
-      // Network reconnect & tab focus triggers (Web + Capacitor Android)
-      const onOnline = () => {
-        if (user) void syncEngine.syncNow(true);
-        else {
-          syncStatus = 'idle';
-          void restoreSessionIfNeeded();
-        }
-      };
+      // Unified, debounced resume triggers (Web + Capacitor Android)
+      const onOnline = () => handleAppResume();
       const onOffline = () => {
         syncStatus = 'offline';
       };
       const onVisibilityChange = () => {
-        if (document.visibilityState !== 'visible' || !navigator.onLine) return;
-        if (user) void syncEngine.syncNow(true);
-        else void restoreSessionIfNeeded();
+        if (document.visibilityState !== 'visible') return;
+        handleAppResume();
       };
       window.addEventListener('online', onOnline);
       window.addEventListener('offline', onOffline);
@@ -722,23 +772,21 @@
 
       let netHandle: { remove: () => Promise<void> } | null = null;
       let appHandle: { remove: () => Promise<void> } | null = null;
-      if (Capacitor.isNativePlatform()) {
+      if (isNative) {
         netHandle = await Network.addListener('networkStatusChange', (status) => {
-          if (status.connected) {
-            if (user) void syncEngine.syncNow(true);
-            else void restoreSessionIfNeeded();
-          } else {
-            syncStatus = 'offline';
-          }
+          if (status.connected) handleAppResume();
+          else syncStatus = 'offline';
         });
         appHandle = await CapApp.addListener('appStateChange', ({ isActive }) => {
-          if (!isActive || !navigator.onLine) return;
-          if (user) void syncEngine.syncNow(true);
-          else void restoreSessionIfNeeded();
+          if (isActive) handleAppResume();
         });
       }
 
       cleanupNetwork = () => {
+        if (resumeDebounceTimer) {
+          clearTimeout(resumeDebounceTimer);
+          resumeDebounceTimer = null;
+        }
         window.removeEventListener('online', onOnline);
         window.removeEventListener('offline', onOffline);
         document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -934,14 +982,16 @@
         </div>
 
         {#if showMonthPicker}
-          <MonthYearPicker
-            {viewYear}
-            {viewMonth}
-            {today}
-            activity={activityIndex}
-            onSelectMonth={handleSelectMonthYear}
-            onClose={() => (showMonthPicker = false)}
-          />
+          {#await import('./components/MonthYearPicker.svelte') then { default: MonthYearPicker }}
+            <MonthYearPicker
+              {viewYear}
+              {viewMonth}
+              {today}
+              activity={activityIndex}
+              onSelectMonth={handleSelectMonthYear}
+              onClose={() => (showMonthPicker = false)}
+            />
+          {/await}
         {/if}
 
         <div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -1059,31 +1109,37 @@
 {/if}
 
 {#if showAuthModal}
-  <AuthModal
-    onLogin={handleLogin}
-    onRegister={handleRegister}
-    onClose={() => (showAuthModal = false)}
-  />
+  {#await import('./components/AuthModal.svelte') then { default: AuthModal }}
+    <AuthModal
+      onLogin={handleLogin}
+      onRegister={handleRegister}
+      onClose={() => (showAuthModal = false)}
+    />
+  {/await}
 {/if}
 
 {#if showConflictDrawer}
-  <ConflictDrawer
-    {conflicts}
-    onRestore={handleRestoreConflict}
-    onDismiss={handleDismissConflict}
-    onClose={() => (showConflictDrawer = false)}
-  />
+  {#await import('./components/ConflictDrawer.svelte') then { default: ConflictDrawer }}
+    <ConflictDrawer
+      {conflicts}
+      onRestore={handleRestoreConflict}
+      onDismiss={handleDismissConflict}
+      onClose={() => (showConflictDrawer = false)}
+    />
+  {/await}
 {/if}
 
 {#if showSearchModal}
-  <SearchModal
-    journals={allJournals}
-    reminders={allReminders}
-    {today}
-    isLoading={isLoadingGlobalData}
-    onSelect={(item) => void handleSelectSearchResult(item)}
-    onClose={() => (showSearchModal = false)}
-  />
+  {#await import('./components/SearchModal.svelte') then { default: SearchModal }}
+    <SearchModal
+      journals={allJournals}
+      reminders={allReminders}
+      {today}
+      isLoading={isLoadingGlobalData}
+      onSelect={(item) => void handleSelectSearchResult(item)}
+      onClose={() => (showSearchModal = false)}
+    />
+  {/await}
 {/if}
 
 {#if logoutPendingCount !== null}
