@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { compareHlc, type ConflictSnapshot, type JournalEntry, type OutboxMutation, type Reminder } from '@journalink/shared';
+import { compareHlc, type ConflictSnapshot, type JournalEntry, type OutboxMutation, type Reminder } from '@journalink/shared/core';
 import type { StorageAdapter } from './adapter.js';
 
 interface JournalinkDB extends DBSchema {
@@ -170,16 +170,24 @@ export class IndexedDbStorage implements StorageAdapter {
   }
 
   async getLocalDataCounts(): Promise<{ journalCount: number; reminderCount: number; pendingCount: number }> {
-    const [journals, reminders, pendingCount] = await Promise.all([
-      this.getDb().getAll('journals'),
-      this.getDb().getAll('reminders'),
+    const db = this.getDb();
+    const countActive = async (storeName: 'journals' | 'reminders'): Promise<number> => {
+      const tx = db.transaction(storeName, 'readonly');
+      let count = 0;
+      let cursor = await tx.store.openCursor();
+      while (cursor) {
+        if (cursor.value.deletedAt === null) count += 1;
+        cursor = await cursor.continue();
+      }
+      await tx.done;
+      return count;
+    };
+    const [journalCount, reminderCount, pendingCount] = await Promise.all([
+      countActive('journals'),
+      countActive('reminders'),
       this.countOutbox(),
     ]);
-    return {
-      journalCount: journals.filter((j) => j.deletedAt === null).length,
-      reminderCount: reminders.filter((r) => r.deletedAt === null).length,
-      pendingCount,
-    };
+    return { journalCount, reminderCount, pendingCount };
   }
 
   async getAllActiveReminders(): Promise<Reminder[]> {
@@ -190,8 +198,18 @@ export class IndexedDbStorage implements StorageAdapter {
   }
 
   async getUpcomingActiveReminders(): Promise<Reminder[]> {
-    const all = await this.getDb().getAll('reminders');
-    return all.filter((r) => r.deletedAt === null && r.completedAt === null);
+    const tx = this.getDb().transaction('reminders', 'readonly');
+    const results: Reminder[] = [];
+    let cursor = await tx.store.openCursor();
+    while (cursor) {
+      const r = cursor.value;
+      if (r.deletedAt === null && r.completedAt === null) {
+        results.push(r);
+      }
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+    return results;
   }
 
   async upsertReminder(reminder: Reminder): Promise<void> {
@@ -206,10 +224,17 @@ export class IndexedDbStorage implements StorageAdapter {
   }
 
   async getUnresolvedConflicts(): Promise<ConflictSnapshot[]> {
-    const all = await this.getDb().getAll('conflicts');
-    return all
-      .filter((c) => c.resolvedAt === null)
-      .sort((a, b) => b.createdAt - a.createdAt);
+    const tx = this.getDb().transaction('conflicts', 'readonly');
+    const results: ConflictSnapshot[] = [];
+    let cursor = await tx.store.openCursor();
+    while (cursor) {
+      if (cursor.value.resolvedAt === null) {
+        results.push(cursor.value);
+      }
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+    return results.sort((a, b) => b.createdAt - a.createdAt);
   }
 
   async upsertConflict(snapshot: ConflictSnapshot): Promise<void> {

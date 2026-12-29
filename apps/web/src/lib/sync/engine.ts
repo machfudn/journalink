@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import {
   createHlc,
   mergeJournalEntry,
@@ -8,11 +9,22 @@ import {
   type JournalEntry,
   type Mood,
   type Reminder,
-} from '@journalink/shared';
+} from '@journalink/shared/core';
 import { getStorage, type StorageAdapter } from '../storage/index.js';
-import { cancelAllNativeReminders, rescheduleNativeReminders } from '../notify/native.js';
 import { resetFiredWebReminders } from '../notify/web.js';
 import { pullSyncApi, pushSyncApi, resolveConflictApi, SessionExpiredError } from './api.js';
+
+async function callRescheduleNative(reminders: Reminder[]): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  const { rescheduleNativeReminders } = await import('../notify/native.js');
+  await rescheduleNativeReminders(reminders);
+}
+
+async function callCancelAllNative(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  const { cancelAllNativeReminders } = await import('../notify/native.js');
+  await cancelAllNativeReminders();
+}
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'error';
 
@@ -274,8 +286,10 @@ export class SyncEngine {
       payload: { ...reminder },
     });
 
-    const upcoming = await storage.getUpcomingActiveReminders();
-    await rescheduleNativeReminders(upcoming);
+    if (Capacitor.isNativePlatform()) {
+      const upcoming = await storage.getUpcomingActiveReminders();
+      await callRescheduleNative(upcoming);
+    }
     await this.notifyPendingCount();
     this.scheduleSync();
     return reminder;
@@ -300,8 +314,10 @@ export class SyncEngine {
       createdAt: now,
       payload: { ...updated },
     });
-    const upcoming = await storage.getUpcomingActiveReminders();
-    await rescheduleNativeReminders(upcoming);
+    if (Capacitor.isNativePlatform()) {
+      const upcoming = await storage.getUpcomingActiveReminders();
+      await callRescheduleNative(upcoming);
+    }
     await this.notifyPendingCount();
     this.scheduleSync();
   }
@@ -320,7 +336,7 @@ export class SyncEngine {
     await storage.clearUserData();
     await storage.setMeta('pullCursor', '0');
     await storage.setMeta('lastSyncedAt', '');
-    await cancelAllNativeReminders();
+    await callCancelAllNative();
     resetFiredWebReminders();
     await this.notifyPendingCount();
   }
@@ -338,11 +354,13 @@ export class SyncEngine {
     await storage.setMeta('pullCursor', '0');
     await storage.setMeta('lastSyncedAt', '');
     resetFiredWebReminders();
-    const upcoming = await storage.getUpcomingActiveReminders();
-    if (upcoming.length > 0) {
-      await rescheduleNativeReminders(upcoming);
-    } else {
-      await cancelAllNativeReminders();
+    if (Capacitor.isNativePlatform()) {
+      const upcoming = await storage.getUpcomingActiveReminders();
+      if (upcoming.length > 0) {
+        await callRescheduleNative(upcoming);
+      } else {
+        await callCancelAllNative();
+      }
     }
     await this.notifyPendingCount();
     return pendingOutbox.length;
@@ -507,11 +525,11 @@ export class SyncEngine {
       const now = Date.now();
       await storage.setMeta('lastSyncedAt', String(now));
 
-      if (pulledReminders) {
+      if (pulledReminders && Capacitor.isNativePlatform()) {
         // Non-blocking: reschedule Android alarms in the background without stalling sync completion
         void storage
           .getUpcomingActiveReminders()
-          .then((upcoming) => rescheduleNativeReminders(upcoming))
+          .then((upcoming) => callRescheduleNative(upcoming))
           .catch(() => {});
       }
 

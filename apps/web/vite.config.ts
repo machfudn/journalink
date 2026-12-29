@@ -5,6 +5,7 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   plugins: [tailwindcss(), svelte()],
   server: {
+    host: '127.0.0.1',
     port: 5173,
     strictPort: true,
   },
@@ -16,23 +17,33 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return;
+          const normalized = id.replace(/\\/g, '/');
           if (
-            id.includes('@tiptap') ||
-            id.includes('prosemirror') ||
-            id.includes('tiptap-markdown') ||
-            id.includes('markdown-it') ||
-            id.includes('linkifyjs') ||
-            id.includes('entities')
+            normalized.includes('/node_modules/markdown-it/') ||
+            normalized.includes('/node_modules/linkify-it/') ||
+            normalized.includes('/node_modules/entities/') ||
+            normalized.includes('/node_modules/uc.micro/') ||
+            normalized.includes('/node_modules/mdurl/') ||
+            normalized.includes('/node_modules/punycode.js/')
+          ) {
+            return 'vendor-markdown';
+          }
+          if (
+            normalized.includes('/node_modules/@tiptap/') ||
+            normalized.includes('/node_modules/prosemirror-') ||
+            normalized.includes('/node_modules/tiptap-markdown/') ||
+            normalized.includes('/node_modules/linkifyjs/')
           ) {
             return 'vendor-editor';
           }
-          if (id.includes('@capacitor') || id.includes('jeep-sqlite') || id.includes('sql.js')) {
+          if (
+            normalized.includes('/node_modules/@capacitor/core/') ||
+            normalized.includes('/node_modules/@capacitor/app/') ||
+            normalized.includes('/node_modules/@capacitor/network/')
+          ) {
             return 'vendor-capacitor';
           }
-          if (id.includes('lucide-svelte')) {
-            return 'vendor-icons';
-          }
-          if (id.includes('svelte')) {
+          if (normalized.includes('/node_modules/svelte/')) {
             return 'vendor-svelte';
           }
         },
