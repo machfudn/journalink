@@ -17,6 +17,7 @@
   let showPassword = $state(false);
   let loading = $state(false);
   let error = $state('');
+  let pointerDownOnBackdrop = false;
 
   function switchMode(nextMode: 'login' | 'register') {
     mode = nextMode;
@@ -41,20 +42,55 @@
       loading = false;
     }
   }
+
+  function handleKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    if (!loading) onClose();
+  }
+
+  function handleBackdropPointerDown(e: PointerEvent) {
+    pointerDownOnBackdrop = e.target === e.currentTarget;
+  }
+
+  function handleBackdropClick(e: MouseEvent) {
+    const shouldClose = pointerDownOnBackdrop && e.target === e.currentTarget && !loading;
+    pointerDownOnBackdrop = false;
+    if (shouldClose) onClose();
+  }
 </script>
 
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
-  <div class="paper-card w-full max-w-md rounded-2xl p-6">
+<svelte:window onkeydown={handleKeydown} />
+
+<div
+  role="presentation"
+  onpointerdown={handleBackdropPointerDown}
+  onclick={handleBackdropClick}
+  class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+>
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="auth-modal-title"
+    class="paper-card w-full max-w-md rounded-2xl p-6"
+  >
     <div class="mb-5 flex items-center justify-between">
       <div>
-        <h2 class="font-serif-editorial text-2xl font-medium" style="color: var(--ink-primary);">
+        <h2 id="auth-modal-title" class="font-serif-editorial text-2xl font-medium" style="color: var(--ink-primary);">
           {mode === 'login' ? 'Masuk ke Journalink' : 'Buat Akun Journalink'}
         </h2>
         <p class="mt-0.5 text-xs" style="color: var(--ink-muted);">
           Sinkronkan catatan harian offline-first antara Web & Android.
         </p>
       </div>
-      <button type="button" onclick={onClose} class="p-1 cursor-pointer" style="color: var(--ink-muted);" aria-label="Tutup">
+      <button
+        type="button"
+        onclick={onClose}
+        disabled={loading}
+        class="p-1 cursor-pointer disabled:opacity-50"
+        style="color: var(--ink-muted);"
+        aria-label="Tutup"
+      >
         <X class="h-5 w-5" />
       </button>
     </div>
