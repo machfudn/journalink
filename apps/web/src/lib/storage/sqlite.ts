@@ -3,6 +3,14 @@ import type { ConflictSnapshot, JournalEntry, Mood, OutboxMutation, Reminder } f
 import type { StorageAdapter } from './adapter.js';
 
 const DB_NAME = 'journalink_mobile';
+const SCHEMA_VERSION = 1;
+
+const JOURNAL_COLUMNS =
+  'id, user_id, local_date, title, title_hlc, body, body_hlc, mood, mood_hlc, tags_json, tags_hlc, deleted_at, deleted_hlc, updated_hlc, server_seq, created_at';
+const REMINDER_COLUMNS =
+  'id, user_id, local_date, local_date_hlc, due_time, due_time_hlc, title, title_hlc, notes, notes_hlc, completed_at, completed_hlc, deleted_at, deleted_hlc, updated_hlc, server_seq, created_at';
+const CONFLICT_COLUMNS =
+  'id, user_id, entity_type, entity_id, local_date, losing_title, losing_body, losing_hlc, winning_hlc, resolved_at, server_seq, created_at';
 
 export class SqliteStorage implements StorageAdapter {
   private sqlite = new SQLiteConnection(CapacitorSQLite);
@@ -10,8 +18,12 @@ export class SqliteStorage implements StorageAdapter {
 
   async init(): Promise<void> {
     if (this.db) return;
-    this.db = await this.sqlite.createConnection(DB_NAME, false, 'no-encryption', 1, false);
+    this.db = await this.sqlite.createConnection(DB_NAME, false, 'no-encryption', SCHEMA_VERSION, false);
     await this.db.open();
+
+    const verRes = await this.db.query('PRAGMA user_version');
+    const currentVersion = Number(verRes.values?.[0]?.user_version ?? 0);
+    if (currentVersion >= SCHEMA_VERSION) return;
 
     await this.db.execute(`
       CREATE TABLE IF NOT EXISTS meta (
@@ -85,6 +97,7 @@ export class SqliteStorage implements StorageAdapter {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at ASC);
+      PRAGMA user_version = ${SCHEMA_VERSION};
     `);
   }
 
@@ -157,7 +170,7 @@ export class SqliteStorage implements StorageAdapter {
 
   async getJournalByDate(localDate: string): Promise<JournalEntry | null> {
     const res = await this.getDb().query(
-      'SELECT * FROM journals WHERE local_date = ? AND deleted_at IS NULL ORDER BY updated_hlc DESC, server_seq DESC, id DESC LIMIT 1',
+      `SELECT ${JOURNAL_COLUMNS} FROM journals WHERE local_date = ? AND deleted_at IS NULL ORDER BY updated_hlc DESC, server_seq DESC, id DESC LIMIT 1`,
       [localDate],
     );
     const row = res.values?.[0];
@@ -171,7 +184,7 @@ export class SqliteStorage implements StorageAdapter {
       const chunk = ids.slice(i, i + 400);
       const placeholders = chunk.map(() => '?').join(',');
       const res = await this.getDb().query(
-        `SELECT * FROM journals WHERE id IN (${placeholders})`,
+        `SELECT ${JOURNAL_COLUMNS} FROM journals WHERE id IN (${placeholders})`,
         chunk,
       );
       for (const r of res.values ?? []) results.push(this.mapJournal(r));
@@ -181,14 +194,22 @@ export class SqliteStorage implements StorageAdapter {
 
   async getJournalsInRange(startDate: string, endDate: string): Promise<JournalEntry[]> {
     const res = await this.getDb().query(
-      'SELECT * FROM journals WHERE local_date >= ? AND local_date <= ? AND deleted_at IS NULL',
+      `SELECT ${JOURNAL_COLUMNS} FROM journals WHERE local_date >= ? AND local_date <= ? AND deleted_at IS NULL`,
       [startDate, endDate],
     );
     return (res.values ?? []).map((r) => this.mapJournal(r));
   }
 
+  async getJournalDatesInRange(startDate: string, endDate: string): Promise<string[]> {
+    const res = await this.getDb().query(
+      'SELECT DISTINCT local_date FROM journals WHERE local_date >= ? AND local_date <= ? AND deleted_at IS NULL',
+      [startDate, endDate],
+    );
+    return (res.values ?? []).map((r) => String(r.local_date));
+  }
+
   async getAllActiveJournals(): Promise<JournalEntry[]> {
-    const res = await this.getDb().query('SELECT * FROM journals WHERE deleted_at IS NULL');
+    const res = await this.getDb().query(`SELECT ${JOURNAL_COLUMNS} FROM journals WHERE deleted_at IS NULL`);
     return (res.values ?? []).map((r) => this.mapJournal(r));
   }
 
@@ -222,7 +243,7 @@ export class SqliteStorage implements StorageAdapter {
 
   async getRemindersByDate(localDate: string): Promise<Reminder[]> {
     const res = await this.getDb().query(
-      'SELECT * FROM reminders WHERE local_date = ? AND deleted_at IS NULL ORDER BY due_time ASC',
+      `SELECT ${REMINDER_COLUMNS} FROM reminders WHERE local_date = ? AND deleted_at IS NULL ORDER BY due_time ASC`,
       [localDate],
     );
     return (res.values ?? []).map((r) => this.mapReminder(r));
@@ -235,7 +256,7 @@ export class SqliteStorage implements StorageAdapter {
       const chunk = ids.slice(i, i + 400);
       const placeholders = chunk.map(() => '?').join(',');
       const res = await this.getDb().query(
-        `SELECT * FROM reminders WHERE id IN (${placeholders})`,
+        `SELECT ${REMINDER_COLUMNS} FROM reminders WHERE id IN (${placeholders})`,
         chunk,
       );
       for (const r of res.values ?? []) results.push(this.mapReminder(r));
@@ -245,24 +266,50 @@ export class SqliteStorage implements StorageAdapter {
 
   async getRemindersInRange(startDate: string, endDate: string): Promise<Reminder[]> {
     const res = await this.getDb().query(
-      'SELECT * FROM reminders WHERE local_date >= ? AND local_date <= ? AND deleted_at IS NULL',
+      `SELECT ${REMINDER_COLUMNS} FROM reminders WHERE local_date >= ? AND local_date <= ? AND deleted_at IS NULL`,
       [startDate, endDate],
     );
     return (res.values ?? []).map((r) => this.mapReminder(r));
   }
 
+  async getReminderCountsInRange(startDate: string, endDate: string): Promise<Record<string, number>> {
+    const res = await this.getDb().query(
+      'SELECT local_date, COUNT(*) as cnt FROM reminders WHERE local_date >= ? AND local_date <= ? AND deleted_at IS NULL GROUP BY local_date',
+      [startDate, endDate],
+    );
+    const counts: Record<string, number> = {};
+    for (const r of res.values ?? []) {
+      counts[String(r.local_date)] = Number(r.cnt ?? 0);
+    }
+    return counts;
+  }
+
   async getAllActiveReminders(): Promise<Reminder[]> {
     const res = await this.getDb().query(
-      'SELECT * FROM reminders WHERE deleted_at IS NULL ORDER BY local_date DESC, due_time ASC',
+      `SELECT ${REMINDER_COLUMNS} FROM reminders WHERE deleted_at IS NULL ORDER BY local_date DESC, due_time ASC`,
     );
     return (res.values ?? []).map((r) => this.mapReminder(r));
   }
 
   async getUpcomingActiveReminders(): Promise<Reminder[]> {
     const res = await this.getDb().query(
-      'SELECT * FROM reminders WHERE deleted_at IS NULL AND completed_at IS NULL ORDER BY local_date ASC, due_time ASC',
+      `SELECT id, user_id, local_date, due_time, title, notes, completed_at, deleted_at, updated_hlc, server_seq, created_at FROM reminders WHERE deleted_at IS NULL AND completed_at IS NULL ORDER BY local_date ASC, due_time ASC`,
     );
     return (res.values ?? []).map((r) => this.mapReminder(r));
+  }
+
+  async getLocalDataCounts(): Promise<{ journalCount: number; reminderCount: number; pendingCount: number }> {
+    const db = this.getDb();
+    const [jRes, rRes, oRes] = await Promise.all([
+      db.query('SELECT COUNT(*) as cnt FROM journals WHERE deleted_at IS NULL'),
+      db.query('SELECT COUNT(*) as cnt FROM reminders WHERE deleted_at IS NULL'),
+      db.query('SELECT COUNT(*) as cnt FROM outbox'),
+    ]);
+    return {
+      journalCount: Number(jRes.values?.[0]?.cnt ?? 0),
+      reminderCount: Number(rRes.values?.[0]?.cnt ?? 0),
+      pendingCount: Number(oRes.values?.[0]?.cnt ?? 0),
+    };
   }
 
   async upsertReminder(r: Reminder): Promise<void> {
@@ -297,7 +344,7 @@ export class SqliteStorage implements StorageAdapter {
 
   async getUnresolvedConflicts(): Promise<ConflictSnapshot[]> {
     const res = await this.getDb().query(
-      'SELECT * FROM conflicts WHERE resolved_at IS NULL ORDER BY created_at DESC',
+      `SELECT ${CONFLICT_COLUMNS} FROM conflicts WHERE resolved_at IS NULL ORDER BY created_at DESC`,
     );
     return (res.values ?? []).map((r) => ({
       id: String(r.id),

@@ -67,6 +67,7 @@ export class SyncEngine {
   private isAuthenticated = false;
   private resyncQueued = false;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastCompletedSyncAt = 0;
 
   onStateChange?: (info: { status: SyncStatus; pendingCount: number; lastSyncedAt: number | null; error?: string }) => void;
   onDataUpdated?: (info?: { pulledReminders?: boolean }) => void;
@@ -349,16 +350,7 @@ export class SyncEngine {
 
   async getLocalDataSummary(): Promise<{ journalCount: number; reminderCount: number; pendingCount: number }> {
     const storage = await this.requireStorage();
-    const [journals, reminders, pendingCount] = await Promise.all([
-      storage.getAllActiveJournals(),
-      storage.getAllActiveReminders(),
-      storage.countOutbox(),
-    ]);
-    return {
-      journalCount: journals.length,
-      reminderCount: reminders.length,
-      pendingCount,
-    };
+    return storage.getLocalDataCounts();
   }
 
   private async notifyPendingCount(): Promise<void> {
@@ -379,6 +371,12 @@ export class SyncEngine {
       this.debounceTimer = null;
       void this.syncNow();
     }, delayMs);
+  }
+
+  scheduleResumeSync(cooldownMs = 15_000): void {
+    if (!this.isAuthenticated) return;
+    if (Date.now() - this.lastCompletedSyncAt < cooldownMs) return;
+    void this.syncNow(true);
   }
 
   async flushSyncNow(): Promise<void> {
@@ -510,11 +508,15 @@ export class SyncEngine {
       await storage.setMeta('lastSyncedAt', String(now));
 
       if (pulledReminders) {
-        const upcoming = await storage.getUpcomingActiveReminders();
-        await rescheduleNativeReminders(upcoming);
+        // Non-blocking: reschedule Android alarms in the background without stalling sync completion
+        void storage
+          .getUpcomingActiveReminders()
+          .then((upcoming) => rescheduleNativeReminders(upcoming))
+          .catch(() => {});
       }
 
       const remaining = await storage.countOutbox();
+      this.lastCompletedSyncAt = now;
       this.onStateChange?.({ status: 'idle', pendingCount: remaining, lastSyncedAt: now });
       this.onDataUpdated?.({ pulledReminders });
     } catch (err) {

@@ -8,6 +8,29 @@ import {
 } from '../security/tokenStore.js';
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') || 'http://127.0.0.1:8787';
+const AUTH_TIMEOUT_MS = 10_000;
+const SYNC_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = AUTH_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal = init.signal;
+  const onAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+  }
+}
 
 interface AuthResponse {
   accessToken: string;
@@ -26,6 +49,11 @@ function baseHeaders(): Record<string, string> {
 }
 
 export type RefreshResult = 'ok' | 'unauthorized' | 'transient_error';
+
+export interface RefreshOutcome {
+  status: RefreshResult;
+  user?: AuthUser;
+}
 
 export class SessionExpiredError extends Error {
   constructor(message = 'Sesi login berakhir. Silakan login ulang.') {
@@ -46,7 +74,7 @@ type AuthBroadcastMessage =
 
 let authHandlers: AuthEventHandlers = {};
 let authChannel: BroadcastChannel | null = null;
-let refreshPromise: Promise<RefreshResult> | null = null;
+let refreshPromise: Promise<RefreshOutcome> | null = null;
 
 function ensureAuthChannel(): BroadcastChannel | null {
   if (typeof BroadcastChannel === 'undefined' || isNativeAndroid()) return null;
@@ -91,17 +119,21 @@ async function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
   return fn();
 }
 
-async function performRefreshRequest(attempt = 0): Promise<RefreshResult> {
+async function performRefreshRequest(attempt = 0): Promise<RefreshOutcome> {
   const storedRefresh = await getStoredRefreshToken();
-  const res = await fetch(`${API_BASE}/v1/auth/refresh`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Client-Platform': isNativeAndroid() ? 'android' : 'web',
+  const res = await fetchWithTimeout(
+    `${API_BASE}/v1/auth/refresh`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Client-Platform': isNativeAndroid() ? 'android' : 'web',
+      },
+      body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {}),
     },
-    body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {}),
-  });
+    AUTH_TIMEOUT_MS,
+  );
 
   if (res.status === 409 && attempt < 1) {
     await sleep(350);
@@ -111,40 +143,46 @@ async function performRefreshRequest(attempt = 0): Promise<RefreshResult> {
   if (res.status === 401 || res.status === 403) {
     setAccessToken(null);
     await setStoredRefreshToken(null);
-    return 'unauthorized';
+    return { status: 'unauthorized' };
   }
 
   if (!res.ok) {
-    return 'transient_error';
+    return { status: 'transient_error' };
   }
 
   const data = (await res.json()) as AuthResponse;
   setAccessToken(data.accessToken);
   if (data.refreshToken) await setStoredRefreshToken(data.refreshToken);
   broadcastAuth({ type: 'REFRESHED', at: Date.now() });
-  return 'ok';
+  return { status: 'ok', user: data.user };
 }
 
-export async function tryRefreshSessionDetailed(
+export async function tryRefreshSessionWithUser(
   options: { notifyOnFail?: boolean } = {},
-): Promise<RefreshResult> {
+): Promise<RefreshOutcome> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
     try {
       const result = await withRefreshLock(() => performRefreshRequest(0));
-      if (result === 'unauthorized' && options.notifyOnFail) {
+      if (result.status === 'unauthorized' && options.notifyOnFail) {
         const message = 'Sesi login berakhir. Catatan lokal tetap aman — login ulang untuk sinkronisasi.';
         broadcastAuth({ type: 'SESSION_EXPIRED', message, at: Date.now() });
         authHandlers.onSessionExpired?.(message);
       }
       return result;
     } catch {
-      return 'transient_error';
+      return { status: 'transient_error' };
     } finally {
       refreshPromise = null;
     }
   })();
   return refreshPromise;
+}
+
+export async function tryRefreshSessionDetailed(
+  options: { notifyOnFail?: boolean } = {},
+): Promise<RefreshResult> {
+  return (await tryRefreshSessionWithUser(options)).status;
 }
 
 export async function tryRefreshSession(
@@ -153,20 +191,29 @@ export async function tryRefreshSession(
   return (await tryRefreshSessionDetailed(options)) === 'ok';
 }
 
-async function apiFetch(path: string, init: RequestInit = {}, retryOn401 = true): Promise<Response> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      ...baseHeaders(),
-      ...(init.headers as Record<string, string> | undefined),
+async function apiFetch(
+  path: string,
+  init: RequestInit = {},
+  retryOn401 = true,
+  timeoutMs = SYNC_TIMEOUT_MS,
+): Promise<Response> {
+  const res = await fetchWithTimeout(
+    `${API_BASE}${path}`,
+    {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...baseHeaders(),
+        ...(init.headers as Record<string, string> | undefined),
+      },
     },
-  });
+    timeoutMs,
+  );
 
   if (res.status === 401 && retryOn401) {
     const refreshResult = await tryRefreshSessionDetailed({ notifyOnFail: true });
     if (refreshResult === 'ok') {
-      return apiFetch(path, init, false);
+      return apiFetch(path, init, false, timeoutMs);
     }
     if (refreshResult === 'unauthorized') {
       throw new SessionExpiredError();
@@ -181,12 +228,16 @@ export async function registerApi(
   displayName: string,
   deviceId: string,
 ): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE}/v1/auth/register`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: baseHeaders(),
-    body: JSON.stringify({ email, password, displayName, deviceId }),
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE}/v1/auth/register`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: baseHeaders(),
+      body: JSON.stringify({ email, password, displayName, deviceId }),
+    },
+    AUTH_TIMEOUT_MS,
+  );
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Gagal mendaftar');
   setAccessToken(data.accessToken);
@@ -195,12 +246,16 @@ export async function registerApi(
 }
 
 export async function loginApi(email: string, password: string, deviceId: string): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE}/v1/auth/login`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: baseHeaders(),
-    body: JSON.stringify({ email, password, deviceId }),
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE}/v1/auth/login`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: baseHeaders(),
+      body: JSON.stringify({ email, password, deviceId }),
+    },
+    AUTH_TIMEOUT_MS,
+  );
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Email atau password salah');
   setAccessToken(data.accessToken);
@@ -210,12 +265,16 @@ export async function loginApi(email: string, password: string, deviceId: string
 
 export async function logoutApi(): Promise<void> {
   const storedRefresh = await getStoredRefreshToken();
-  await fetch(`${API_BASE}/v1/auth/logout`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: baseHeaders(),
-    body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {}),
-  }).catch(() => {});
+  await fetchWithTimeout(
+    `${API_BASE}/v1/auth/logout`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: baseHeaders(),
+      body: JSON.stringify(storedRefresh ? { refreshToken: storedRefresh } : {}),
+    },
+    AUTH_TIMEOUT_MS,
+  ).catch(() => {});
   setAccessToken(null);
   await setStoredRefreshToken(null);
   broadcastAuth({ type: 'LOGGED_OUT', at: Date.now() });

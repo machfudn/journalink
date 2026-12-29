@@ -21,10 +21,26 @@ function reminderToDate(reminder: Reminder): Date | null {
   return Number.isNaN(dt.getTime()) ? null : dt;
 }
 
+let lastScheduledFingerprint = '';
+
 export async function rescheduleNativeReminders(reminders: Reminder[]): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
-    const perm = await LocalNotifications.requestPermissions();
+    const now = Date.now();
+    const toSchedule = reminders
+      .map((r) => ({ reminder: r, at: reminderToDate(r) }))
+      .filter((x): x is { reminder: Reminder; at: Date } => x.at !== null && x.at.getTime() > now + 5000)
+      .slice(0, 60);
+
+    const fingerprint = toSchedule
+      .map(({ reminder, at }) => `${reminder.id}|${at.getTime()}|${reminder.title}|${reminder.notes}`)
+      .join('\n');
+    if (fingerprint === lastScheduledFingerprint) return;
+
+    let perm = await LocalNotifications.checkPermissions();
+    if (perm.display === 'prompt') {
+      perm = await LocalNotifications.requestPermissions();
+    }
     if (perm.display !== 'granted') return;
 
     const pending = await LocalNotifications.getPending();
@@ -34,22 +50,18 @@ export async function rescheduleNativeReminders(reminders: Reminder[]): Promise<
       });
     }
 
-    const now = Date.now();
-    const toSchedule = reminders
-      .map((r) => ({ reminder: r, at: reminderToDate(r) }))
-      .filter((x): x is { reminder: Reminder; at: Date } => x.at !== null && x.at.getTime() > now + 5000)
-      .slice(0, 60)
-      .map(({ reminder, at }) => ({
-        id: hashIdToInt(reminder.id),
-        title: reminder.title,
-        body: reminder.notes || `Pengingat Journalink (${formatTime(reminder.dueTime)})`,
-        schedule: { at, allowWhileIdle: true },
-        extra: { reminderId: reminder.id, localDate: reminder.localDate },
-      }));
-
     if (toSchedule.length > 0) {
-      await LocalNotifications.schedule({ notifications: toSchedule });
+      await LocalNotifications.schedule({
+        notifications: toSchedule.map(({ reminder, at }) => ({
+          id: hashIdToInt(reminder.id),
+          title: reminder.title,
+          body: reminder.notes || `Pengingat Journalink (${formatTime(reminder.dueTime)})`,
+          schedule: { at, allowWhileIdle: true },
+          extra: { reminderId: reminder.id, localDate: reminder.localDate },
+        })),
+      });
     }
+    lastScheduledFingerprint = fingerprint;
   } catch (err) {
     console.warn('[notify] Gagal menjadwalkan notifikasi lokal:', err);
   }
@@ -58,6 +70,7 @@ export async function rescheduleNativeReminders(reminders: Reminder[]): Promise<
 export async function cancelAllNativeReminders(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
+    lastScheduledFingerprint = '';
     const pending = await LocalNotifications.getPending();
     if (pending.notifications.length > 0) {
       await LocalNotifications.cancel({

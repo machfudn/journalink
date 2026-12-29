@@ -102,6 +102,11 @@ export class IndexedDbStorage implements StorageAdapter {
     return all.filter((j) => j.deletedAt === null);
   }
 
+  async getJournalDatesInRange(startDate: string, endDate: string): Promise<string[]> {
+    const entries = await this.getJournalsInRange(startDate, endDate);
+    return Array.from(new Set(entries.map((j) => j.localDate)));
+  }
+
   async getAllActiveJournals(): Promise<JournalEntry[]> {
     const all = await this.getDb().getAll('journals');
     return all.filter((j) => j.deletedAt === null);
@@ -148,6 +153,28 @@ export class IndexedDbStorage implements StorageAdapter {
     const range = IDBKeyRange.bound(startDate, endDate);
     const all = await this.getDb().getAllFromIndex('reminders', 'by_date', range);
     return all.filter((r) => r.deletedAt === null);
+  }
+
+  async getReminderCountsInRange(startDate: string, endDate: string): Promise<Record<string, number>> {
+    const reminders = await this.getRemindersInRange(startDate, endDate);
+    const counts: Record<string, number> = {};
+    for (const r of reminders) {
+      counts[r.localDate] = (counts[r.localDate] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  async getLocalDataCounts(): Promise<{ journalCount: number; reminderCount: number; pendingCount: number }> {
+    const [journals, reminders, pendingCount] = await Promise.all([
+      this.getDb().getAll('journals'),
+      this.getDb().getAll('reminders'),
+      this.countOutbox(),
+    ]);
+    return {
+      journalCount: journals.filter((j) => j.deletedAt === null).length,
+      reminderCount: reminders.filter((r) => r.deletedAt === null).length,
+      pendingCount,
+    };
   }
 
   async getAllActiveReminders(): Promise<Reminder[]> {

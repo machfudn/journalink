@@ -11,6 +11,7 @@ export interface StorageAdapter {
   getJournalByDate(localDate: string): Promise<JournalEntry | null>;
   getJournalsByIds(ids: string[]): Promise<JournalEntry[]>;
   getJournalsInRange(startDate: string, endDate: string): Promise<JournalEntry[]>;
+  getJournalDatesInRange(startDate: string, endDate: string): Promise<string[]>;
   getAllActiveJournals(): Promise<JournalEntry[]>;
   upsertJournal(entry: JournalEntry): Promise<void>;
   upsertJournalsBatch(entries: JournalEntry[]): Promise<void>;
@@ -19,10 +20,14 @@ export interface StorageAdapter {
   getRemindersByDate(localDate: string): Promise<Reminder[]>;
   getRemindersByIds(ids: string[]): Promise<Reminder[]>;
   getRemindersInRange(startDate: string, endDate: string): Promise<Reminder[]>;
+  getReminderCountsInRange(startDate: string, endDate: string): Promise<Record<string, number>>;
   getAllActiveReminders(): Promise<Reminder[]>;
   getUpcomingActiveReminders(): Promise<Reminder[]>;
   upsertReminder(reminder: Reminder): Promise<void>;
   upsertRemindersBatch(reminders: Reminder[]): Promise<void>;
+
+  // Lightweight local counts (no full body payloads)
+  getLocalDataCounts(): Promise<{ journalCount: number; reminderCount: number; pendingCount: number }>;
 
   // Conflict snapshots
   getUnresolvedConflicts(): Promise<ConflictSnapshot[]>;
