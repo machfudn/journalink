@@ -3,7 +3,7 @@ import type { ConflictSnapshot, JournalEntry, Mood, OutboxMutation, Reminder } f
 import type { StorageAdapter } from './adapter.js';
 
 const DB_NAME = 'journalink_mobile';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const JOURNAL_COLUMNS =
   'id, user_id, local_date, title, title_hlc, body, body_hlc, mood, mood_hlc, tags_json, tags_hlc, deleted_at, deleted_hlc, updated_hlc, server_seq, created_at';
@@ -25,80 +25,95 @@ export class SqliteStorage implements StorageAdapter {
     const currentVersion = Number(verRes.values?.[0]?.user_version ?? 0);
     if (currentVersion >= SCHEMA_VERSION) return;
 
-    await this.db.execute(`
-      CREATE TABLE IF NOT EXISTS meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS journals (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        local_date TEXT NOT NULL,
-        title TEXT NOT NULL DEFAULT '',
-        title_hlc TEXT NOT NULL DEFAULT '',
-        body TEXT NOT NULL DEFAULT '',
-        body_hlc TEXT NOT NULL DEFAULT '',
-        mood TEXT,
-        mood_hlc TEXT NOT NULL DEFAULT '',
-        tags_json TEXT NOT NULL DEFAULT '[]',
-        tags_hlc TEXT NOT NULL DEFAULT '',
-        deleted_at INTEGER,
-        deleted_hlc TEXT NOT NULL DEFAULT '',
-        updated_hlc TEXT NOT NULL,
-        server_seq INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_j_date ON journals(local_date);
-      CREATE INDEX IF NOT EXISTS idx_j_active_date ON journals(local_date) WHERE deleted_at IS NULL;
+    if (currentVersion < 1) {
+      await this.db.execute(`
+        CREATE TABLE IF NOT EXISTS meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS journals (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          local_date TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          title_hlc TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL DEFAULT '',
+          body_hlc TEXT NOT NULL DEFAULT '',
+          mood TEXT,
+          mood_hlc TEXT NOT NULL DEFAULT '',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          tags_hlc TEXT NOT NULL DEFAULT '',
+          deleted_at INTEGER,
+          deleted_hlc TEXT NOT NULL DEFAULT '',
+          updated_hlc TEXT NOT NULL,
+          server_seq INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_j_date ON journals(local_date);
 
-      CREATE TABLE IF NOT EXISTS reminders (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        local_date TEXT NOT NULL,
-        local_date_hlc TEXT NOT NULL DEFAULT '',
-        due_time TEXT NOT NULL,
-        due_time_hlc TEXT NOT NULL DEFAULT '',
-        title TEXT NOT NULL,
-        title_hlc TEXT NOT NULL DEFAULT '',
-        notes TEXT NOT NULL DEFAULT '',
-        notes_hlc TEXT NOT NULL DEFAULT '',
-        completed_at INTEGER,
-        completed_hlc TEXT NOT NULL DEFAULT '',
-        deleted_at INTEGER,
-        deleted_hlc TEXT NOT NULL DEFAULT '',
-        updated_hlc TEXT NOT NULL,
-        server_seq INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_r_date ON reminders(local_date);
-      CREATE INDEX IF NOT EXISTS idx_r_active_date ON reminders(local_date) WHERE deleted_at IS NULL;
-      CREATE INDEX IF NOT EXISTS idx_r_upcoming ON reminders(local_date, due_time) WHERE deleted_at IS NULL AND completed_at IS NULL;
+        CREATE TABLE IF NOT EXISTS reminders (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          local_date TEXT NOT NULL,
+          local_date_hlc TEXT NOT NULL DEFAULT '',
+          due_time TEXT NOT NULL,
+          due_time_hlc TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          title_hlc TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          notes_hlc TEXT NOT NULL DEFAULT '',
+          completed_at INTEGER,
+          completed_hlc TEXT NOT NULL DEFAULT '',
+          deleted_at INTEGER,
+          deleted_hlc TEXT NOT NULL DEFAULT '',
+          updated_hlc TEXT NOT NULL,
+          server_seq INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_r_date ON reminders(local_date);
+        CREATE INDEX IF NOT EXISTS idx_r_upcoming ON reminders(local_date, due_time) WHERE deleted_at IS NULL AND completed_at IS NULL;
 
-      CREATE TABLE IF NOT EXISTS conflicts (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        entity_type TEXT NOT NULL,
-        entity_id TEXT NOT NULL,
-        local_date TEXT NOT NULL,
-        losing_title TEXT NOT NULL,
-        losing_body TEXT NOT NULL,
-        losing_hlc TEXT NOT NULL,
-        winning_hlc TEXT NOT NULL,
-        resolved_at INTEGER,
-        server_seq INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_c_unresolved ON conflicts(created_at DESC) WHERE resolved_at IS NULL;
+        CREATE TABLE IF NOT EXISTS conflicts (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          local_date TEXT NOT NULL,
+          losing_title TEXT NOT NULL,
+          losing_body TEXT NOT NULL,
+          losing_hlc TEXT NOT NULL,
+          winning_hlc TEXT NOT NULL,
+          resolved_at INTEGER,
+          server_seq INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_c_unresolved ON conflicts(created_at DESC) WHERE resolved_at IS NULL;
 
-      CREATE TABLE IF NOT EXISTS outbox (
-        mutation_id TEXT PRIMARY KEY,
-        entity_type TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at ASC);
-      PRAGMA user_version = ${SCHEMA_VERSION};
-    `);
+        CREATE TABLE IF NOT EXISTS outbox (
+          mutation_id TEXT PRIMARY KEY,
+          entity_type TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_outbox_created ON outbox(created_at ASC);
+      `);
+    }
+
+    if (currentVersion < 2) {
+      await this.db.execute(`
+        DROP INDEX IF EXISTS idx_j_active_date;
+        CREATE INDEX IF NOT EXISTS idx_j_active_date_order
+          ON journals(local_date, updated_hlc DESC, server_seq DESC, id DESC)
+          WHERE deleted_at IS NULL;
+
+        DROP INDEX IF EXISTS idx_r_active_date;
+        CREATE INDEX IF NOT EXISTS idx_r_active_date_time
+          ON reminders(local_date, due_time ASC)
+          WHERE deleted_at IS NULL;
+
+        PRAGMA user_version = ${SCHEMA_VERSION};
+      `);
+    }
   }
 
   private getDb(): SQLiteDBConnection {

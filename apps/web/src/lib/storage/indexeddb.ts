@@ -15,7 +15,7 @@ interface JournalinkDB extends DBSchema {
   reminders: {
     key: string;
     value: Reminder;
-    indexes: { by_date: string; by_server_seq: number };
+    indexes: { by_date: string; by_date_time: [string, string]; by_server_seq: number };
   };
   conflicts: {
     key: string;
@@ -34,7 +34,7 @@ export class IndexedDbStorage implements StorageAdapter {
 
   async init(): Promise<void> {
     if (this.db) return;
-    this.db = await openDB<JournalinkDB>('journalink-local', 2, {
+    this.db = await openDB<JournalinkDB>('journalink-local', 3, {
       upgrade(db, oldVersion, _newVersion, tx) {
         if (oldVersion < 1) {
           db.createObjectStore('meta', { keyPath: 'key' });
@@ -55,6 +55,12 @@ export class IndexedDbStorage implements StorageAdapter {
           const reminders = tx.objectStore('reminders');
           if (!reminders.indexNames.contains('by_server_seq')) {
             reminders.createIndex('by_server_seq', 'serverSeq');
+          }
+        }
+        if (oldVersion < 3) {
+          const reminders = tx.objectStore('reminders');
+          if (!reminders.indexNames.contains('by_date_time')) {
+            reminders.createIndex('by_date_time', ['localDate', 'dueTime']);
           }
         }
       },
@@ -135,10 +141,9 @@ export class IndexedDbStorage implements StorageAdapter {
   }
 
   async getRemindersByDate(localDate: string): Promise<Reminder[]> {
-    const all = await this.getDb().getAllFromIndex('reminders', 'by_date', localDate);
-    return all
-      .filter((r) => r.deletedAt === null)
-      .sort((a, b) => a.dueTime.localeCompare(b.dueTime));
+    const range = IDBKeyRange.bound([localDate, ''], [localDate, '\uffff']);
+    const all = await this.getDb().getAllFromIndex('reminders', 'by_date_time', range);
+    return all.filter((r) => r.deletedAt === null);
   }
 
   async getRemindersByIds(ids: string[]): Promise<Reminder[]> {
