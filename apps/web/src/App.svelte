@@ -18,6 +18,7 @@
     Search,
     Sun,
   } from 'lucide-svelte';
+  import Spinner from './components/Spinner.svelte';
   import {
     MONTH_NAMES_ID,
     addDays,
@@ -893,12 +894,17 @@
           type="button"
           onclick={() => void handleLogout()}
           disabled={isLoggingOut}
-          class="focus-ring flex h-8 w-8 items-center justify-center rounded-full border cursor-pointer disabled:opacity-50"
+          aria-busy={isLoggingOut}
+          class="focus-ring flex h-8 w-8 items-center justify-center rounded-full border cursor-pointer disabled:opacity-60"
           style="border-color: var(--border-hairline); background: var(--bg-surface); color: var(--ink-muted);"
           title={`Keluar (${user.email})`}
           aria-label="Keluar"
         >
-          <LogOut class="h-4 w-4" />
+          {#if isLoggingOut}
+            <Spinner class="h-4 w-4" />
+          {:else}
+            <LogOut class="h-4 w-4" />
+          {/if}
         </button>
       {/if}
     </div>

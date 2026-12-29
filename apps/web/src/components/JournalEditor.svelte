@@ -13,6 +13,7 @@
   } from 'lucide-svelte';
   import { MOOD_OPTIONS } from '../lib/moods.js';
   import { MAX_JOURNAL_BODY_CHARS, countWordsAndChars } from '../lib/markdown.js';
+  import Spinner from './Spinner.svelte';
 
   const richEditorModulePromise = import('./RichMarkdownEditor.svelte');
 
@@ -533,18 +534,22 @@
               <button
                 type="button"
                 disabled={deleting}
+                aria-busy={deleting}
                 onclick={handleDelete}
                 title="Konfirmasi hapus catatan"
                 aria-label="Konfirmasi hapus catatan"
-                class="focus-ring inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium cursor-pointer disabled:opacity-60"
+                class="focus-ring relative inline-flex h-7 items-center justify-center rounded-md px-2 text-xs font-medium cursor-pointer disabled:opacity-70"
                 style="background: var(--accent-terracotta); color: #fff;"
               >
-                {#if deleting}
-                  <Loader2 class="h-3.5 w-3.5 animate-spin" />
-                {:else}
+                <span class={`inline-flex items-center gap-1 ${deleting ? 'invisible' : ''}`}>
                   <Check class="h-3.5 w-3.5" />
+                  <span>Yakin</span>
+                </span>
+                {#if deleting}
+                  <span class="absolute inset-0 flex items-center justify-center">
+                    <Spinner class="h-3.5 w-3.5" />
+                  </span>
                 {/if}
-                <span>{deleting ? 'Menghapus…' : 'Yakin'}</span>
               </button>
               <button
                 type="button"
@@ -712,20 +717,24 @@
           <button
             type="button"
             disabled={saveState === 'saving' || isOverLimit || saveState === 'idle' || saveState === 'saved'}
+            aria-busy={saveState === 'saving'}
             onclick={() => void flushSave()}
             title="Simpan jurnal sekarang (Ctrl+S)"
             aria-label="Simpan jurnal sekarang"
-            class="focus-ring inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            class="focus-ring relative inline-flex items-center justify-center rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             style={saveState === 'dirty' || saveState === 'error'
               ? 'background: var(--ink-primary); color: var(--bg-surface);'
               : 'background: var(--bg-subtle); color: var(--ink-secondary);'}
           >
-            {#if saveState === 'saving'}
-              <Loader2 class="h-3 w-3 animate-spin" />
-            {:else}
+            <span class={`inline-flex items-center gap-1 ${saveState === 'saving' ? 'invisible' : ''}`}>
               <Save class="h-3 w-3" />
+              <span>Simpan</span>
+            </span>
+            {#if saveState === 'saving'}
+              <span class="absolute inset-0 flex items-center justify-center">
+                <Spinner class="h-3 w-3" />
+              </span>
             {/if}
-            <span>Simpan</span>
           </button>
         {/if}
 

@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Reminder } from '@journalink/shared';
-  import { Bell, Check, CheckCircle2, Circle, Loader2, Pencil, Plus, Save, Trash2, X } from 'lucide-svelte';
+  import { Bell, Check, CheckCircle2, Circle, Pencil, Plus, Save, Trash2, X } from 'lucide-svelte';
   import { formatTime } from '../lib/date.js';
+  import Spinner from './Spinner.svelte';
   import TimePicker from './TimePicker.svelte';
 
   interface Props {
@@ -185,17 +186,21 @@
         <button
           type="submit"
           disabled={savingNew}
+          aria-busy={savingNew}
           title="Simpan Pengingat"
           aria-label="Simpan Pengingat"
-          class="focus-ring inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-60 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
+          class="focus-ring relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-xs font-medium cursor-pointer disabled:opacity-70 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
           style="background: var(--accent-terracotta); color: #fff;"
         >
-          {#if savingNew}
-            <Loader2 class="h-4 w-4 shrink-0 animate-spin" />
-          {:else}
+          <span class={`inline-flex items-center justify-center gap-1.5 ${savingNew ? 'invisible' : ''}`}>
             <Save class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+            <span class="hidden sm:inline">Simpan Pengingat</span>
+          </span>
+          {#if savingNew}
+            <span class="absolute inset-0 flex items-center justify-center">
+              <Spinner class="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            </span>
           {/if}
-          <span class="hidden sm:inline">{savingNew ? 'Menyimpan…' : 'Simpan Pengingat'}</span>
         </button>
       </div>
     </form>
@@ -260,17 +265,21 @@
                 <button
                   type="submit"
                   disabled={savingEdit}
+                  aria-busy={savingEdit}
                   title="Simpan perubahan pengingat"
                   aria-label="Simpan perubahan pengingat"
-                  class="focus-ring inline-flex h-9 w-9 items-center justify-center gap-1.5 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-60 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
+                  class="focus-ring relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-xs font-medium cursor-pointer disabled:opacity-70 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
                   style="background: var(--accent-terracotta); color: #fff;"
                 >
-                  {#if savingEdit}
-                    <Loader2 class="h-4 w-4 shrink-0 animate-spin" />
-                  {:else}
+                  <span class={`inline-flex items-center justify-center gap-1.5 ${savingEdit ? 'invisible' : ''}`}>
                     <Save class="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" />
+                    <span class="hidden sm:inline">Simpan</span>
+                  </span>
+                  {#if savingEdit}
+                    <span class="absolute inset-0 flex items-center justify-center">
+                      <Spinner class="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                    </span>
                   {/if}
-                  <span class="hidden sm:inline">{savingEdit ? 'Menyimpan…' : 'Simpan'}</span>
                 </button>
               </div>
             </form>
@@ -312,18 +321,22 @@
                   <button
                     type="button"
                     disabled={deletingId === reminder.id}
+                    aria-busy={deletingId === reminder.id}
                     onclick={() => handleDelete(reminder)}
                     title="Konfirmasi hapus pengingat"
                     aria-label="Konfirmasi hapus pengingat"
-                    class="focus-ring inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                    class="focus-ring relative inline-flex h-6 items-center justify-center rounded-md px-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-70"
                     style="background: var(--accent-terracotta); color: #fff;"
                   >
-                    {#if deletingId === reminder.id}
-                      <Loader2 class="h-3 w-3 animate-spin" />
-                    {:else}
+                    <span class={`inline-flex items-center gap-1 ${deletingId === reminder.id ? 'invisible' : ''}`}>
                       <Check class="h-3 w-3" />
+                      <span class="hidden sm:inline">Yakin</span>
+                    </span>
+                    {#if deletingId === reminder.id}
+                      <span class="absolute inset-0 flex items-center justify-center">
+                        <Spinner class="h-3 w-3" />
+                      </span>
                     {/if}
-                    <span class="hidden sm:inline">Yakin</span>
                   </button>
                   <button
                     type="button"

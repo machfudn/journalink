@@ -3,6 +3,7 @@
   import { AlertTriangle, RotateCcw, X } from 'lucide-svelte';
   import { formatDateTime, formatDisplayDate } from '../lib/date.js';
   import { hasMarkdownSyntax } from '../lib/markdown.js';
+  import Spinner from './Spinner.svelte';
 
   interface Props {
     conflicts: ConflictSnapshot[];
@@ -12,6 +13,25 @@
   }
 
   let { conflicts, onRestore, onDismiss, onClose }: Props = $props();
+
+  let busyId = $state<string | null>(null);
+  let busyAction = $state<'restore' | 'dismiss' | null>(null);
+
+  async function handleAction(snapshot: ConflictSnapshot, action: 'restore' | 'dismiss') {
+    if (busyId) return;
+    busyId = snapshot.id;
+    busyAction = action;
+    try {
+      if (action === 'restore') {
+        await onRestore(snapshot);
+      } else {
+        await onDismiss(snapshot);
+      }
+    } finally {
+      busyId = null;
+      busyAction = null;
+    }
+  }
 </script>
 
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
@@ -56,20 +76,36 @@
           <div class="mt-3 flex justify-end gap-2">
             <button
               type="button"
-              onclick={() => onDismiss(cf)}
-              class="rounded-lg px-3 py-1.5 text-xs cursor-pointer"
+              disabled={busyId === cf.id}
+              aria-busy={busyId === cf.id && busyAction === 'dismiss'}
+              onclick={() => void handleAction(cf, 'dismiss')}
+              class="focus-ring relative inline-flex items-center justify-center rounded-lg px-3 py-1.5 text-xs cursor-pointer disabled:opacity-60"
               style="color: var(--ink-muted);"
             >
-              Abaikan
+              <span class={busyId === cf.id && busyAction === 'dismiss' ? 'invisible' : ''}>Abaikan</span>
+              {#if busyId === cf.id && busyAction === 'dismiss'}
+                <span class="absolute inset-0 flex items-center justify-center">
+                  <Spinner class="h-3.5 w-3.5" />
+                </span>
+              {/if}
             </button>
             <button
               type="button"
-              onclick={() => onRestore(cf)}
-              class="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+              disabled={busyId === cf.id}
+              aria-busy={busyId === cf.id && busyAction === 'restore'}
+              onclick={() => void handleAction(cf, 'restore')}
+              class="focus-ring relative inline-flex items-center justify-center rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-70"
               style="background: var(--accent-amber); color: #fff;"
             >
-              <RotateCcw class="h-3.5 w-3.5" />
-              <span>Pulihkan Versi Ini</span>
+              <span class={`inline-flex items-center gap-1 ${busyId === cf.id && busyAction === 'restore' ? 'invisible' : ''}`}>
+                <RotateCcw class="h-3.5 w-3.5" />
+                <span>Pulihkan Versi Ini</span>
+              </span>
+              {#if busyId === cf.id && busyAction === 'restore'}
+                <span class="absolute inset-0 flex items-center justify-center">
+                  <Spinner class="h-3.5 w-3.5" />
+                </span>
+              {/if}
             </button>
           </div>
         </div>

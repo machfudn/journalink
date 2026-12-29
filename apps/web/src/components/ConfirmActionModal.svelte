@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { AlertTriangle, CloudUpload, X } from 'lucide-svelte';
+  import Spinner from './Spinner.svelte';
 
   interface Props {
     title: string;
@@ -126,12 +127,19 @@
         type="button"
         onclick={() => void onConfirm()}
         disabled={busy}
-        class="focus-ring rounded-xl px-4 py-2 text-sm font-medium transition-opacity cursor-pointer disabled:opacity-60"
+        aria-busy={busy}
+        aria-label={confirmLabel}
+        class="focus-ring relative inline-flex items-center justify-center rounded-xl px-4 py-2 text-sm font-medium transition-opacity cursor-pointer disabled:opacity-70"
         style={confirmVariant === 'danger'
           ? 'background: var(--accent-terracotta); color: var(--bg-surface);'
           : 'background: var(--ink-primary); color: var(--bg-surface);'}
       >
-        {busy ? 'Memproses…' : confirmLabel}
+        <span class={busy ? 'invisible' : ''}>{confirmLabel}</span>
+        {#if busy}
+          <span class="absolute inset-0 flex items-center justify-center">
+            <Spinner class="h-4 w-4" />
+          </span>
+        {/if}
       </button>
     </div>
   </div>

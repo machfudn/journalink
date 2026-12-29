@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Eye, EyeOff, X } from 'lucide-svelte';
+  import Spinner from './Spinner.svelte';
 
   interface Props {
     onLogin: (email: string, password: string) => Promise<void>;
@@ -123,10 +124,17 @@
       <button
         type="submit"
         disabled={loading}
-        class="w-full rounded-xl py-2.5 text-sm font-medium transition-opacity cursor-pointer disabled:opacity-60"
+        aria-busy={loading}
+        aria-label={mode === 'login' ? 'Masuk' : 'Daftar'}
+        class="relative inline-flex w-full items-center justify-center rounded-xl py-2.5 text-sm font-medium transition-opacity cursor-pointer disabled:opacity-70"
         style="background: var(--ink-primary); color: var(--bg-surface);"
       >
-        {loading ? 'Memproses…' : mode === 'login' ? 'Masuk' : 'Daftar'}
+        <span class={loading ? 'invisible' : ''}>{mode === 'login' ? 'Masuk' : 'Daftar'}</span>
+        {#if loading}
+          <span class="absolute inset-0 flex items-center justify-center">
+            <Spinner class="h-4 w-4" />
+          </span>
+        {/if}
       </button>
     </form>
 
