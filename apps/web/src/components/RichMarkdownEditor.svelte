@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { Editor } from '@tiptap/core';
   import StarterKit from '@tiptap/starter-kit';
   import Placeholder from '@tiptap/extension-placeholder';
@@ -115,10 +115,15 @@
   }
 
   function syncToolbarState(instance: Editor) {
-    canUndo = instance.can().undo();
-    canRedo = instance.can().redo();
-    isInTable = instance.isActive('table');
-    activeStateTick += 1;
+    untrack(() => {
+      const nextUndo = instance.can().undo();
+      const nextRedo = instance.can().redo();
+      const nextInTable = instance.isActive('table');
+      if (canUndo !== nextUndo) canUndo = nextUndo;
+      if (canRedo !== nextRedo) canRedo = nextRedo;
+      if (isInTable !== nextInTable) isInTable = nextInTable;
+      activeStateTick += 1;
+    });
   }
 
   function autoResizeRaw() {
@@ -127,14 +132,16 @@
     rawTextareaEl.style.height = `${Math.max(220, rawTextareaEl.scrollHeight)}px`;
   }
 
-  export function setMarkdownContent(markdown: string) {
+  export function setMarkdownContent(markdown: string, skipEqualityCheck = false) {
     lastEmittedMarkdown = markdown;
     if (rawMode && rawTextareaEl) {
       queueMicrotask(autoResizeRaw);
     }
     if (!editor) return;
-    const current = readMarkdown(editor);
-    if (current === markdown) return;
+    if (!skipEqualityCheck) {
+      const current = readMarkdown(editor);
+      if (current === markdown) return;
+    }
     isApplyingExternal = true;
     try {
       editor.commands.setContent(markdown, false);
@@ -239,12 +246,19 @@
         syncToolbarState(ed);
       },
       onSelectionUpdate: ({ editor: ed }) => {
+        if (isApplyingExternal) return;
         syncToolbarState(ed);
       },
       onTransaction: ({ editor: ed }) => {
-        canUndo = ed.can().undo();
-        canRedo = ed.can().redo();
-        isInTable = ed.isActive('table');
+        if (isApplyingExternal) return;
+        untrack(() => {
+          const nextUndo = ed.can().undo();
+          const nextRedo = ed.can().redo();
+          const nextInTable = ed.isActive('table');
+          if (canUndo !== nextUndo) canUndo = nextUndo;
+          if (canRedo !== nextRedo) canRedo = nextRedo;
+          if (isInTable !== nextInTable) isInTable = nextInTable;
+        });
       },
     });
 
@@ -256,50 +270,56 @@
   // Sync external `value` changes (e.g., switching dates, restoring conflict)
   $effect(() => {
     const incoming = value;
-    if (incoming !== lastEmittedMarkdown) {
-      setMarkdownContent(incoming);
-    }
+    untrack(() => {
+      if (incoming !== lastEmittedMarkdown) {
+        setMarkdownContent(incoming, true);
+      }
+    });
   });
 
   // Update ProseMirror class when Focus Mode toggles
   $effect(() => {
     const isFocus = focusMode;
-    if (!editor) return;
-    editor.setOptions({
-      editorProps: {
-        attributes: {
-          class: `journal-prose ${isFocus ? 'journal-prose-focus' : ''}`,
-          spellcheck: 'true',
-          role: 'textbox',
-          'aria-multiline': 'true',
-          'aria-label': 'Isi catatan jurnal',
+    untrack(() => {
+      if (!editor) return;
+      editor.setOptions({
+        editorProps: {
+          attributes: {
+            class: `journal-prose ${isFocus ? 'journal-prose-focus' : ''}`,
+            spellcheck: 'true',
+            role: 'textbox',
+            'aria-multiline': 'true',
+            'aria-label': 'Isi catatan jurnal',
+          },
         },
-      },
+      });
     });
   });
 
   // When toggling back from Raw Mode -> WYSIWYG, hydrate TipTap with latest raw markdown
   $effect(() => {
     const isRaw = rawMode;
-    if (isRaw) {
-      queueMicrotask(() => {
-        autoResizeRaw();
-        rawTextareaEl?.focus();
-      });
-    } else if (editor) {
-      const current = readMarkdown(editor);
-      if (current !== value) {
-        isApplyingExternal = true;
-        try {
-          editor.commands.setContent(value, false);
-          lastEmittedMarkdown = value;
-          syncToolbarState(editor);
-        } finally {
-          isApplyingExternal = false;
+    untrack(() => {
+      if (isRaw) {
+        queueMicrotask(() => {
+          autoResizeRaw();
+          rawTextareaEl?.focus();
+        });
+      } else if (editor) {
+        const current = readMarkdown(editor);
+        if (current !== value) {
+          isApplyingExternal = true;
+          try {
+            editor.commands.setContent(value, false);
+            lastEmittedMarkdown = value;
+            syncToolbarState(editor);
+          } finally {
+            isApplyingExternal = false;
+          }
         }
+        queueMicrotask(() => editor?.commands.focus());
       }
-      queueMicrotask(() => editor?.commands.focus());
-    }
+    });
   });
 
   onDestroy(() => {

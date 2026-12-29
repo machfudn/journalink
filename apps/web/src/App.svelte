@@ -45,7 +45,12 @@
   import JournalEditor from './components/JournalEditor.svelte';
   import ReminderList from './components/ReminderList.svelte';
   import ConfirmActionModal from './components/ConfirmActionModal.svelte';
-  import { buildActivityIndex, type SearchResultItem } from './lib/search.js';
+  import {
+    buildActivityIndex,
+    buildSearchIndex,
+    type SearchIndex,
+    type SearchResultItem,
+  } from './lib/search.js';
 
   const today = todayStr();
   let storage = $state<StorageAdapter | null>(null);
@@ -78,8 +83,10 @@
 
   let currentJournal = $state<JournalEntry | null>(null);
   let currentReminders = $state<Reminder[]>([]);
+  const dayCache = new Map<string, { journal: JournalEntry | null; reminders: Reminder[] }>();
   let allJournals = $state<JournalEntry[]>([]);
   let allReminders = $state<Reminder[]>([]);
+  let cachedSearchIndex = $state<SearchIndex | null>(null);
   let globalCacheDirty = true;
   let isLoadingGlobalData = $state(false);
   let upcomingRemindersCache: Reminder[] = [];
@@ -103,7 +110,9 @@
 
   const isNative = Capacitor.isNativePlatform();
   const activeUserId = $derived(user?.id ?? 'local');
-  const activityIndex = $derived(buildActivityIndex(allJournals, allReminders));
+  const activityIndex = $derived(
+    showMonthPicker ? buildActivityIndex(allJournals, allReminders) : { byYearMonth: {}, byYear: {} },
+  );
 
   async function persistCachedUser(nextUser: AuthUser | null) {
     if (!storage) return;
@@ -130,19 +139,35 @@
 
   function markGlobalCacheDirty(markUpcoming = false) {
     globalCacheDirty = true;
+    cachedSearchIndex = null;
     if (markUpcoming) upcomingRemindersDirty = true;
   }
 
+  function updateDayIndicator(
+    dateStr: string,
+    patch: Partial<{ hasJournal: boolean; reminderCount: number; hasConflict: boolean }>,
+  ) {
+    const prev = monthIndicators[dateStr] ?? { hasJournal: false, reminderCount: 0, hasConflict: false };
+    monthIndicators = {
+      ...monthIndicators,
+      [dateStr]: { ...prev, ...patch },
+    };
+  }
+
   async function ensureGlobalData() {
-    if (!storage || !globalCacheDirty || isLoadingGlobalData) return;
+    if (!storage || isLoadingGlobalData) return;
+    if (!globalCacheDirty && cachedSearchIndex !== null) return;
     isLoadingGlobalData = true;
     try {
-      const [everyJournal, everyReminder] = await Promise.all([
-        storage.getAllActiveJournals(),
-        storage.getAllActiveReminders(),
-      ]);
+      const [everyJournal, everyReminder] = globalCacheDirty
+        ? await Promise.all([
+            storage.getAllActiveJournals(),
+            storage.getAllActiveReminders(),
+          ])
+        : [allJournals, allReminders];
       allJournals = everyJournal;
       allReminders = everyReminder;
+      cachedSearchIndex = buildSearchIndex(everyJournal, everyReminder);
       globalCacheDirty = false;
     } finally {
       isLoadingGlobalData = false;
@@ -173,8 +198,11 @@
       storage.getRemindersByDate(dateStr),
       storage.countOutbox(),
     ]);
-    currentJournal = journalToday;
-    currentReminders = remindersToday;
+    dayCache.set(dateStr, { journal: journalToday, reminders: remindersToday });
+    if (dateStr === selectedDate) {
+      currentJournal = journalToday;
+      currentReminders = remindersToday;
+    }
     pendingCount = outboxCount;
   }
 
@@ -264,30 +292,38 @@
     const nextMonth = dt.getMonth();
     const monthChanged = nextYear !== viewYear || nextMonth !== viewMonth;
 
-    // Fetch new day data BEFORE switching selectedDate so JournalEditor never sees (newDate, oldEntry)
-    const [journalToday, remindersToday, outboxCount] = await Promise.all([
-      storage.getJournalByDate(dateStr),
-      storage.getRemindersByDate(dateStr),
-      storage.countOutbox(),
-    ]);
-
-    selectedDate = dateStr;
-    currentJournal = journalToday;
-    currentReminders = remindersToday;
-    pendingCount = outboxCount;
+    const cached = dayCache.get(dateStr);
+    if (cached) {
+      // Instant hit: update selectedDate + editor content synchronously in one tick
+      selectedDate = dateStr;
+      currentJournal = cached.journal;
+      currentReminders = cached.reminders;
+    } else {
+      // Fetch new day data BEFORE switching selectedDate so JournalEditor never sees (newDate, oldEntry)
+      const [journalToday, remindersToday, outboxCount] = await Promise.all([
+        storage.getJournalByDate(dateStr),
+        storage.getRemindersByDate(dateStr),
+        storage.countOutbox(),
+      ]);
+      dayCache.set(dateStr, { journal: journalToday, reminders: remindersToday });
+      selectedDate = dateStr;
+      currentJournal = journalToday;
+      currentReminders = remindersToday;
+      pendingCount = outboxCount;
+    }
 
     if (monthChanged) {
       viewYear = nextYear;
       viewMonth = nextMonth;
-      await refreshMonthData(nextYear, nextMonth);
+      void refreshMonthData(nextYear, nextMonth);
     }
   }
 
   async function selectDate(dateStr: string) {
-    if (dateStr !== selectedDate) {
+    if (dateStr !== selectedDate && journalEditorRef?.hasUnsavedChanges()) {
       if (autoSaveEnabled) {
-        await journalEditorRef?.flushSave();
-      } else if (journalEditorRef?.hasUnsavedChanges()) {
+        await journalEditorRef.flushSave();
+      } else {
         pendingDateSwitch = dateStr;
         return;
       }
@@ -328,8 +364,12 @@
       localDate: selectedDate,
       ...data,
     });
+    const nextReminders = dayCache.get(selectedDate)?.reminders ?? currentReminders;
+    dayCache.set(selectedDate, { journal: saved, reminders: nextReminders });
+    currentJournal = saved;
+    updateDayIndicator(selectedDate, { hasJournal: true });
     markGlobalCacheDirty();
-    await refreshCalendarData();
+    if (storage) pendingCount = await storage.countOutbox();
     return saved;
   }
 
@@ -343,8 +383,12 @@
   async function handleDeleteJournal(entry: JournalEntry) {
     try {
       await syncEngine.deleteJournal(entry);
+      const nextReminders = dayCache.get(entry.localDate)?.reminders ?? currentReminders;
+      dayCache.set(entry.localDate, { journal: null, reminders: nextReminders });
+      if (entry.localDate === selectedDate) currentJournal = null;
+      updateDayIndicator(entry.localDate, { hasJournal: false });
       markGlobalCacheDirty();
-      await refreshCalendarData();
+      if (storage) pendingCount = await storage.countOutbox();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghapus catatan';
       showToast('Gagal menghapus catatan', msg);
@@ -353,7 +397,7 @@
   }
 
   async function handleAddReminder(data: { title: string; dueTime: string; notes: string }) {
-    await syncEngine.saveReminder({
+    const saved = await syncEngine.saveReminder({
       userId: activeUserId,
       localDate: selectedDate,
       title: data.title,
@@ -364,15 +408,19 @@
     if (!Capacitor.isNativePlatform()) {
       void requestWebNotificationPermission();
     }
+    const nextList = [...currentReminders, saved].sort((a, b) => a.dueTime.localeCompare(b.dueTime));
+    currentReminders = nextList;
+    dayCache.set(selectedDate, { journal: currentJournal, reminders: nextList });
+    updateDayIndicator(selectedDate, { reminderCount: nextList.length });
     markGlobalCacheDirty(true);
-    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
+    if (storage) pendingCount = await storage.countOutbox();
   }
 
   async function handleUpdateReminder(
     reminder: Reminder,
     data: { localDate: string; title: string; dueTime: string; notes: string },
   ) {
-    await syncEngine.saveReminder({
+    const saved = await syncEngine.saveReminder({
       userId: activeUserId,
       existing: reminder,
       localDate: data.localDate,
@@ -383,13 +431,23 @@
     });
     if (data.localDate !== reminder.localDate) {
       showToast('Pengingat dipindahkan', `Dipindahkan ke tanggal ${formatDisplayDate(data.localDate)}.`);
+      dayCache.delete(reminder.localDate);
+      dayCache.delete(data.localDate);
+      markGlobalCacheDirty(true);
+      await refreshCalendarData();
+    } else {
+      const nextList = currentReminders
+        .map((r) => (r.id === saved.id ? saved : r))
+        .sort((a, b) => a.dueTime.localeCompare(b.dueTime));
+      currentReminders = nextList;
+      dayCache.set(reminder.localDate, { journal: currentJournal, reminders: nextList });
+      markGlobalCacheDirty(true);
+      if (storage) pendingCount = await storage.countOutbox();
     }
-    markGlobalCacheDirty(true);
-    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
   }
 
   async function handleToggleReminder(reminder: Reminder) {
-    await syncEngine.saveReminder({
+    const saved = await syncEngine.saveReminder({
       userId: activeUserId,
       existing: reminder,
       localDate: reminder.localDate,
@@ -398,15 +456,22 @@
       notes: reminder.notes,
       completedAt: reminder.completedAt ? null : Date.now(),
     });
+    const nextList = currentReminders.map((r) => (r.id === saved.id ? saved : r));
+    currentReminders = nextList;
+    dayCache.set(reminder.localDate, { journal: currentJournal, reminders: nextList });
     markGlobalCacheDirty(true);
-    await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
+    if (storage) pendingCount = await storage.countOutbox();
   }
 
   async function handleDeleteReminder(reminder: Reminder) {
     try {
       await syncEngine.deleteReminder(reminder);
+      const nextList = currentReminders.filter((r) => r.id !== reminder.id);
+      currentReminders = nextList;
+      dayCache.set(reminder.localDate, { journal: currentJournal, reminders: nextList });
+      updateDayIndicator(reminder.localDate, { reminderCount: nextList.length });
       markGlobalCacheDirty(true);
-      await Promise.all([refreshCalendarData(), refreshUpcomingRemindersCache()]);
+      if (storage) pendingCount = await storage.countOutbox();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghapus pengingat';
       showToast('Gagal menghapus pengingat', msg);
@@ -445,8 +510,10 @@
 
     currentJournal = null;
     currentReminders = [];
+    dayCache.clear();
     allJournals = [];
     allReminders = [];
+    cachedSearchIndex = null;
     monthIndicators = {};
     conflicts = [];
     pendingCount = 0;
@@ -649,14 +716,19 @@
       storage = await getStorage();
       await syncEngine.init();
 
-      const savedTheme = await storage.getMeta('theme');
+      const [savedTheme, savedAutoSave, savedLoggedOut, savedCachedUser] = await Promise.all([
+        storage.getMeta('theme'),
+        storage.getMeta('autoSave'),
+        storage.getMeta('loggedOut'),
+        storage.getMeta('cachedUser'),
+      ]);
+
       if (savedTheme === 'dark' || savedTheme === 'light') {
         applyTheme(savedTheme);
       } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
         applyTheme('dark');
       }
 
-      const savedAutoSave = await storage.getMeta('autoSave');
       if (savedAutoSave === '0') {
         autoSaveEnabled = false;
       } else if (savedAutoSave === '1') {
@@ -669,15 +741,12 @@
         syncError = info.error;
       };
       syncEngine.onDataUpdated = (info) => {
+        dayCache.clear();
         markGlobalCacheDirty(Boolean(info?.pulledReminders));
         void refreshCalendarData();
         if (info?.pulledReminders && !isNative) void refreshUpcomingRemindersCache();
       };
 
-      const [savedLoggedOut, savedCachedUser] = await Promise.all([
-        storage.getMeta('loggedOut'),
-        storage.getMeta('cachedUser'),
-      ]);
       explicitlyLoggedOut = savedLoggedOut === '1';
 
       // Instant Open: hydrate cached user profile locally before any network call
@@ -1140,6 +1209,7 @@
     <SearchModal
       journals={allJournals}
       reminders={allReminders}
+      precomputedIndex={cachedSearchIndex}
       {today}
       isLoading={isLoadingGlobalData}
       onSelect={(item) => void handleSelectSearchResult(item)}

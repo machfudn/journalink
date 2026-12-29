@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import type { Component } from 'svelte';
   import type { JournalEntry, Mood } from '@journalink/shared';
   import {
     AlertCircle,
@@ -12,10 +13,27 @@
     X,
   } from 'lucide-svelte';
   import { MOOD_OPTIONS } from '../lib/moods.js';
-  import { MAX_JOURNAL_BODY_CHARS, countWordsAndChars } from '../lib/markdown.js';
+  import { MAX_JOURNAL_BODY_CHARS, countWordsAndChars, type TextMetrics } from '../lib/markdown.js';
   import Spinner from './Spinner.svelte';
 
-  const richEditorModulePromise = import('./RichMarkdownEditor.svelte');
+  type RichEditorComponent = Component<
+    {
+      value: string;
+      rawMode: boolean;
+      focusMode: boolean;
+      onChange: (markdown: string) => void;
+      onToggleRaw: () => void;
+      onToggleFocus: () => void;
+      onSaveShortcut?: () => void;
+    },
+    {
+      setMarkdownContent: (md: string) => void;
+      getMarkdown: () => string;
+      focus: () => void;
+    }
+  >;
+
+  let RichMarkdownEditor = $state<RichEditorComponent | null>(null);
 
   interface Props {
     localDate: string;
@@ -71,10 +89,26 @@
   let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   let activeSavePromise: Promise<void> | null = null;
   let savedFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  let metricsTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const metrics = $derived(countWordsAndChars(body));
-  const isNearLimit = $derived(metrics.chars >= 45_000 && metrics.chars <= MAX_JOURNAL_BODY_CHARS);
-  const isOverLimit = $derived(metrics.chars > MAX_JOURNAL_BODY_CHARS);
+  let metrics = $state<TextMetrics>({ words: 0, chars: 0, readMinutes: 0 });
+  const isNearLimit = $derived(body.length >= 45_000 && body.length <= MAX_JOURNAL_BODY_CHARS);
+  const isOverLimit = $derived(body.length > MAX_JOURNAL_BODY_CHARS);
+
+  function scheduleMetricsUpdate(text: string, immediate = false) {
+    if (metricsTimer) {
+      clearTimeout(metricsTimer);
+      metricsTimer = null;
+    }
+    if (immediate) {
+      metrics = countWordsAndChars(text);
+      return;
+    }
+    metricsTimer = setTimeout(() => {
+      metricsTimer = null;
+      metrics = countWordsAndChars(text);
+    }, 250);
+  }
 
   function buildSnapshot(t: string, b: string, m: Mood | null, tg: string[]): string {
     return JSON.stringify({
@@ -107,6 +141,7 @@
 
       title = nextTitle;
       body = nextBody;
+      scheduleMetricsUpdate(nextBody, true);
       mood = nextMood;
       tags = nextTags;
       tagInput = '';
@@ -127,39 +162,39 @@
 
   $effect(() => {
     const nextDate = localDate;
-    const nextId = entry?.id ?? null;
-    const nextHlc = entry?.updatedHlc ?? '';
+    const nextEntry = entry;
+    const nextId = nextEntry?.id ?? null;
+    const nextHlc = nextEntry?.updatedHlc ?? '';
 
-    if (nextDate !== loadedDate) {
-      if (loadedDate && autoSaveEnabled) {
-        void flushSave();
+    untrack(() => {
+      if (nextDate !== loadedDate) {
+        hydrateFromEntry(nextDate, nextEntry);
+        return;
       }
-      hydrateFromEntry(nextDate, entry);
-      return;
-    }
 
-    if (entry === null) {
-      // Remote deleted this entry while editor was idle
-      if (lastSavedEntryId !== null && !hasUnsavedChanges()) {
-        hydrateFromEntry(nextDate, null);
+      if (nextEntry === null) {
+        // Remote deleted this entry while editor was idle
+        if (lastSavedEntryId !== null && !hasUnsavedChanges()) {
+          hydrateFromEntry(nextDate, null);
+        }
+        return;
       }
-      return;
-    }
 
-    // Echo from our own local auto-save: keep cursor & editor state untouched
-    if (nextId === lastSavedEntryId && nextHlc === lastKnownUpdatedHlc) {
-      return;
-    }
+      // Echo from our own local auto-save: keep cursor & editor state untouched
+      if (nextId === lastSavedEntryId && nextHlc === lastKnownUpdatedHlc) {
+        return;
+      }
 
-    // Remote pull brought a newer or different entry for the currently open date
-    if (!hasUnsavedChanges()) {
-      hydrateFromEntry(nextDate, entry);
-      return;
-    }
+      // Remote pull brought a newer or different entry for the currently open date
+      if (!hasUnsavedChanges()) {
+        hydrateFromEntry(nextDate, nextEntry);
+        return;
+      }
 
-    // User is actively editing: preserve local draft, track remote metadata
-    lastSavedEntryId = nextId;
-    lastKnownUpdatedHlc = nextHlc;
+      // User is actively editing: preserve local draft, track remote metadata
+      lastSavedEntryId = nextId;
+      lastKnownUpdatedHlc = nextHlc;
+    });
   });
 
   async function performSave(): Promise<void> {
@@ -291,6 +326,7 @@
 
   function handleBodyChange(nextMarkdown: string) {
     body = nextMarkdown;
+    scheduleMetricsUpdate(nextMarkdown);
     scheduleAutosave();
   }
 
@@ -460,10 +496,57 @@
     }
   }
 
+  let editorLoadPromise: Promise<void> | null = null;
+  let isLoadingEditor = $state(false);
+  let shouldFocusAfterLoad = false;
+
+  function loadRichEditor(focusAfter = false): Promise<void> {
+    if (focusAfter) shouldFocusAfterLoad = true;
+    if (RichMarkdownEditor) {
+      if (shouldFocusAfterLoad) {
+        shouldFocusAfterLoad = false;
+        queueMicrotask(() => richEditorRef?.focus());
+      }
+      return Promise.resolve();
+    }
+    if (!editorLoadPromise) {
+      isLoadingEditor = true;
+      editorLoadPromise = import('./RichMarkdownEditor.svelte')
+        .then((mod) => {
+          RichMarkdownEditor = mod.default as RichEditorComponent;
+          if (shouldFocusAfterLoad) {
+            shouldFocusAfterLoad = false;
+            queueMicrotask(() => richEditorRef?.focus());
+          }
+        })
+        .catch(() => {
+          editorLoadPromise = null;
+        })
+        .finally(() => {
+          isLoadingEditor = false;
+        });
+    }
+    return editorLoadPromise;
+  }
+
+  onMount(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => void loadRichEditor(false), { timeout: 2500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => void loadRichEditor(false), 1200);
+    return () => window.clearTimeout(timer);
+  });
+
   onDestroy(() => {
     clearAutosaveTimer();
     if (savedFadeTimer) clearTimeout(savedFadeTimer);
     if (highlightTimer) clearTimeout(highlightTimer);
+    if (metricsTimer) clearTimeout(metricsTimer);
     if (autoSaveEnabled && saveState === 'dirty') {
       void performSave();
     }
@@ -590,21 +673,45 @@
       style="border-color: var(--border-hairline); color: var(--ink-primary);"
     />
 
-    {#await richEditorModulePromise}
+    {#if !RichMarkdownEditor}
       <div
-        class={`w-full animate-pulse rounded-xl border p-4 ${focusMode ? 'min-h-[60vh]' : 'min-h-[260px]'}`}
+        role="button"
+        tabindex="0"
+        onpointerdown={() => void loadRichEditor(true)}
+        onclick={() => void loadRichEditor(true)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            void loadRichEditor(true);
+          }
+        }}
+        class={`w-full rounded-xl border p-4 text-left transition-colors cursor-text ${focusMode ? 'min-h-[60vh]' : 'min-h-[260px]'}`}
         style="border-color: var(--border-hairline); background: var(--bg-canvas);"
-        aria-busy="true"
-        aria-label="Memuat editor…"
+        aria-busy={isLoadingEditor}
+        aria-label="Buka editor catatan jurnal"
       >
-        <div class="mb-3 h-7 w-2/3 rounded-lg opacity-60" style="background: var(--bg-subtle);"></div>
-        <div class="space-y-2.5 pt-2">
-          <div class="h-4 w-full rounded opacity-50" style="background: var(--bg-subtle);"></div>
-          <div class="h-4 w-11/12 rounded opacity-45" style="background: var(--bg-subtle);"></div>
-          <div class="h-4 w-3/4 rounded opacity-40" style="background: var(--bg-subtle);"></div>
-        </div>
+        {#if body.trim()}
+          <div
+            class="line-clamp-[10] whitespace-pre-wrap text-[15px] leading-[1.72] opacity-85"
+            style="color: var(--ink-primary);"
+          >
+            {body}
+          </div>
+          <p class="mt-3 text-[11px]" style="color: var(--ink-muted);">
+            Klik untuk mengedit…
+          </p>
+        {:else}
+          <div class="animate-pulse">
+            <div class="mb-3 h-7 w-2/3 rounded-lg opacity-60" style="background: var(--bg-subtle);"></div>
+            <div class="space-y-2.5 pt-2">
+              <div class="h-4 w-full rounded opacity-50" style="background: var(--bg-subtle);"></div>
+              <div class="h-4 w-11/12 rounded opacity-45" style="background: var(--bg-subtle);"></div>
+              <div class="h-4 w-3/4 rounded opacity-40" style="background: var(--bg-subtle);"></div>
+            </div>
+          </div>
+        {/if}
       </div>
-    {:then { default: RichMarkdownEditor }}
+    {:else}
       <RichMarkdownEditor
         bind:this={richEditorRef}
         value={body}
@@ -615,7 +722,7 @@
         onToggleFocus={() => (focusMode = !focusMode)}
         onSaveShortcut={() => void flushSave()}
       />
-    {/await}
+    {/if}
 
     {#if !focusMode}
       <div class="min-w-0 space-y-1.5">
@@ -779,7 +886,7 @@
       <div class="tabular-nums flex items-center gap-2">
         {#if isNearLimit || isOverLimit}
           <span style="color: var(--accent-terracotta);">
-            {metrics.chars.toLocaleString('id-ID')}/{MAX_JOURNAL_BODY_CHARS.toLocaleString('id-ID')} karakter
+            {body.length.toLocaleString('id-ID')}/{MAX_JOURNAL_BODY_CHARS.toLocaleString('id-ID')} karakter
           </span>
         {/if}
         {#if metrics.words > 0}

@@ -27,6 +27,7 @@
     parseSearchQuery,
     searchIndexedItems,
     type SearchFilters,
+    type SearchIndex,
     type SearchResultItem,
     type SearchTypeFilter,
   } from '../lib/search.js';
@@ -34,13 +35,22 @@
   interface Props {
     journals: JournalEntry[];
     reminders: Reminder[];
+    precomputedIndex?: SearchIndex | null;
     today: string;
     isLoading?: boolean;
     onSelect: (item: SearchResultItem) => void;
     onClose: () => void;
   }
 
-  let { journals, reminders, today, isLoading = false, onSelect, onClose }: Props = $props();
+  let {
+    journals,
+    reminders,
+    precomputedIndex = null,
+    today,
+    isLoading = false,
+    onSelect,
+    onClose,
+  }: Props = $props();
 
   const VISIBLE_STEP = 50;
 
@@ -72,7 +82,7 @@
     year: yearFilter,
   });
 
-  const searchIndex = $derived(buildSearchIndex(journals, reminders));
+  const searchIndex = $derived(precomputedIndex ?? buildSearchIndex(journals, reminders));
   const isSearching = $derived(hasActiveSearch(debouncedQuery, filters));
   const parsed = $derived(parseSearchQuery(debouncedQuery));
   const availableTags = $derived(searchIndex.tags);
