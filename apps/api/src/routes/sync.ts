@@ -567,12 +567,29 @@ syncRoutes.openapi(
   const { cursor, limit } = parsed.data;
   const db = c.env.DB;
 
+  const [counterRes, journalsRes, remindersRes, conflictsRes] = await Promise.all([
+    cursor > 0
+      ? db
+          .prepare('SELECT purged_up_to_seq FROM sync_counters WHERE user_id = ?')
+          .bind(userId)
+          .first<{ purged_up_to_seq: number }>()
+      : Promise.resolve(null),
+    db
+      .prepare(`SELECT ${JOURNAL_ENTRY_COLUMNS} FROM journal_entries WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
+      .bind(userId, cursor, limit)
+      .all<JournalRow>(),
+    db
+      .prepare(`SELECT ${REMINDER_COLUMNS} FROM reminders WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
+      .bind(userId, cursor, limit)
+      .all<ReminderRow>(),
+    db
+      .prepare(`SELECT ${CONFLICT_SNAPSHOT_COLUMNS} FROM conflict_snapshots WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
+      .bind(userId, cursor, limit)
+      .all<ConflictRow>(),
+  ]);
+
   if (cursor > 0) {
-    const counter = await db
-      .prepare('SELECT purged_up_to_seq FROM sync_counters WHERE user_id = ?')
-      .bind(userId)
-      .first<{ purged_up_to_seq: number }>();
-    const purgedUpToSeq = counter?.purged_up_to_seq ?? 0;
+    const purgedUpToSeq = counterRes?.purged_up_to_seq ?? 0;
     if (cursor < purgedUpToSeq) {
       return c.json(
         {
@@ -587,21 +604,6 @@ syncRoutes.openapi(
       );
     }
   }
-
-  const [journalsRes, remindersRes, conflictsRes] = await Promise.all([
-    db
-      .prepare(`SELECT ${JOURNAL_ENTRY_COLUMNS} FROM journal_entries WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
-      .bind(userId, cursor, limit)
-      .all<JournalRow>(),
-    db
-      .prepare(`SELECT ${REMINDER_COLUMNS} FROM reminders WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
-      .bind(userId, cursor, limit)
-      .all<ReminderRow>(),
-    db
-      .prepare(`SELECT ${CONFLICT_SNAPSHOT_COLUMNS} FROM conflict_snapshots WHERE user_id = ? AND server_seq > ? ORDER BY server_seq ASC LIMIT ?`)
-      .bind(userId, cursor, limit)
-      .all<ConflictRow>(),
-  ]);
 
   const journalEntries = (journalsRes.results ?? []).map(rowToJournal);
   const reminders = (remindersRes.results ?? []).map(rowToReminder);
